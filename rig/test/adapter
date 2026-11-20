@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Self-test runner adapter: no model. The prompt is Python, run with `sh(cmd)`
+(output of a shell command) and `mcp(server, tool, **args)` (a tool call via
+the turn's servers) in scope, and `CONTRACT`: the rig's arguments as received.
+Its stdout: final.txt."""
+import json
+import os
+import pathlib
+import sys
+
+import runner
+
+PRELUDE = """\
+import json, os, subprocess, sys
+sys.path.insert(0, os.environ["RIG_TEST_LIB"])
+import runner
+CONTRACT = json.loads(os.environ["RIG_TEST_CONTRACT"])
+_clients = {}
+def sh(cmd):
+    r = subprocess.run(cmd, shell=True, executable=os.environ["SHELL"], capture_output=True, text=True)
+    return r.stdout + r.stderr
+def mcp(server, tool, **args):
+    if server not in _clients:
+        _clients[server] = runner.Mcp(**CONTRACT["mcp"][server])
+    return _clients[server].call(tool, args)
+"""
+
+
+def command(a):
+    os.environ["RIG_TEST_LIB"] = str(pathlib.Path(runner.__file__).parent)
+    os.environ["RIG_TEST_CONTRACT"] = json.dumps({
+        "continue": a.cont, "no_tools": a.no_tools, "extra": a.extra, "mcp": a.mcp_servers,
+        "system_prompt": pathlib.Path(a.system_prompt).read_text() if a.system_prompt else None})
+    return [sys.executable, "-c", PRELUDE + a.prompt]
+
+
+def collect(ev, a):
+    return (a.out / "transcript.jsonl").read_text(), {"model": a.model, "stop": "done"}
+
+
+runner.main(["RIG_TEST_SECRET"], "self-test", command, collect)

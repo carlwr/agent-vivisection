@@ -18,7 +18,8 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 > - CLI-agnostic and publishable on its own.
 > - Target binary, domain, and purpose are per-session inputs.
 > - Docs, examples, flags, and subcommands are AUT observations.
-> - Skill text, runner docs, and shim code describe probe mechanics; do not name a default target or project.
+> - Skill text, rig docs, and shim code describe probe mechanics; do not name a default target or project.
+> - `rig/` runs AUTs and knows sessions, turns, tools — never modes or domains; the skill composes modes from its primitives. It may move to its own repo.
 
 ## Roles
 
@@ -27,22 +28,22 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 
 ## Per-session inputs
 
-- target binary path + name
-- runner(s) from `runners/*.md`
+- tools: the target, plus any alternatives — CLIs and/or stdio MCP servers; Linux executables (the rig's containers run Linux)
+- environment: a rig image variant — man pages, extra packages, hidden commands, AUT shell (`rig/README.md`)
+- runner(s): `rig/runners/*/`, or the in-process subagent (`subagent-runner.md`)
 - model per runner (cheapest first)
+- system prompt: the runner's own, or replaced for the session (`rig start --system-prompt`) — a framing input; hold it constant across compared runs
 - mode/modes
 
 ## Canonical session shape
 
-1. build/verify target fresh
-2. scratch `/tmp/vivi-<id>/`: symlink `scripts/shim` as target's name; export `VIVI_REAL_BIN` (abs), `VIVI_TRACE_FILE` (fresh JSONL), and optionally `VIVI_MAX_INVOCATIONS` (see Budget); PATH-prepend scratch
-3. per invocation: create `$run_dir`; capture runner stdout/stderr/final artifacts there
-4. per-runner sanity probes; abort on fail
-5. eval selected mode/modes; capture token usage
-6. **post-eval: `[[ -s "$TRACE" ]] || abort`** — empty trace means the AUT bypassed the shim (PATH-shadow, dropped env, etc.); the eval is unusable
-7. synthesise; report
-
-Per-runner specifics in `runners/*.md`.
+1. build/verify the target fresh, as a Linux build
+2. image: `rig/rig build` — `rig start` says when it is missing; `--refresh` for newer agent CLIs
+3. per AUT run, one rig session in its own dir under a session root (e.g. `$TMPDIR/vivi-<id>/`) — usage: `rig/README.md`
+4. sanity probes; abort on fail
+5. eval selected mode/modes
+6. **post-eval: each turn meant to use the CLI — explore and task turns, not probes or a revoked turn — has `turn.json` `.invocations > 0` (CLI) or `.mcp_calls > 0` (MCP)** — else the AUT never reached it, or bypassed the shim (transcript shows which); no CLI-usage signal
+7. summarise (`scripts/summarize`); report
 
 ## Modes
 
@@ -67,6 +68,7 @@ Orchestrator **must not** feed:
 - README, docs, or schema dumps
 - example invocations
 - flag/subcommand names
+- MCP tool names, arguments, schemas — the client's tool list at connect is the server's `--help`
 - expectations
 
 **Question sets** (`usage`, `exam`):
@@ -74,13 +76,13 @@ Orchestrator **must not** feed:
 - CLI-surface ("which invocation lists X?"), not domain ("what does X do?")
 - 3–6 covering top-level shape + common flags
 - same set across AUTs in a session — cross-runner answers triangulate
-- do **not** mention a "don't know" / abstain option — neither advertise it nor forbid it; just don't bring it up. AUTs under-evaluate their own knowledge under uncertainty and over-abstain when given the out, suppressing answers that would have been correct. Let abstention emerge organically when it does
+- do **not** mention a "don't know" / abstain option — neither advertise it nor forbid it. AUTs under-evaluate their own knowledge under uncertainty and over-abstain when given the out, suppressing answers that would have been correct
 
 ### Orchestrator phasing
 
 Question sets must precede the CLI knowledge that would taint them. Per selected mode:
 
-- `task` / `exam`: write the set before any `--help` / source read. Brief the user; confirm "no CLI runs yet".
+- `task` / `exam`: write the set before any `--help` / source read. Brief the user; confirm "no CLI runs yet" — delegated orchestrators put the set in their report instead.
 - `usage`: explore the CLI first, then write the set. Always write task/exam sets *before* this exploration.
 
 ### Signal per mode
@@ -97,22 +99,21 @@ _task_:
 - signal is *what they tried* — failed attempts, retries, dead-ends
 - a fumble-but-finished completion is more informative than a clean one
 - completion itself is secondary
-- *post-help* attempts are the strongest signal — see Analysis: "post-help invocations"
+- *post-help* attempts are the strongest signal (`scripts/summarize`)
 
 _exam_:
 
 - two-phase probe of the mental model formed by exploration alone
-- phases:
-  1. AUT explores the CLI without knowing why (no questions revealed)
-  2. orchestrator rug-pulls CLI access, then asks usage questions; AUT answers from context only
-- per-runner rug-pull mechanism in `runners/<name>.md`
-- `claude-subagent` does **not** support orchestrator-side multi-turn — exam mode is unavailable on that runner
+- phases, one rig session:
+  1. turn: AUT explores the CLI without knowing why (no questions revealed)
+  2. `rig revoke` the CLI, then a turn with the usage questions; AUT answers from context only
+- rug-pull strength: revoke removes the binary, or the MCP server; add `--no-tools` where the runner supports it (runner docs) — else the AUT keeps a shell. Subagent runner: soft (`subagent-runner.md`)
 
 ## Budget
 
-Cap binary invocations per session: `VIVI_MAX_INVOCATIONS=<N>`. Shim refuses past N (exit 127, clear stderr). Race-free; counter file `$TRACE.invcount` — orchestrator may delete between phases to reset.
+Cap invocations per tool and turn: `rig turn --max-invocations <N>`. Past N, calls are refused — visibly to the AUT, traced as `refused`.
 
-Pair with a cost cap when the runner supports one (e.g. `claude -p --max-budget-usd <N>`; per-turn check, ~3× overshoot possible). Set the cap generously enough to allow the AUT's final-answer turn — too-tight cost caps truncate output before the AUT can deliver answers (observed at $0.03 with haiku + 5-invocation exploration).
+Pair with a cost cap when the runner supports one (runner docs), generous enough for the final-answer turn — too-tight caps truncate output before the AUT delivers answers.
 
 Sizing:
 
@@ -125,136 +126,82 @@ Sizing:
 
 - never quote/paraphrase `--help`, docs, examples into AUT context — collapses help-legibility signal
 - AUT learns surface only via `--help`, error messages, trials etc.
-- process-runner AUTs should be isolated from project/user config except per-runner documented baselines
+- rig AUTs see the container only — limits: `rig/README.md` "What the AUT sees"
 - subagent runners may not be isolatable; baseline leakage = documented variation
-- AUTs may write artifact files to scratch instead of returning inline (varies by SP + task framing; not always reproduced) — when reporting, capture both final runner output and any new scratch files
-
-### Memory files
-
-User instructions (CLAUDE.md, AGENTS.md) are durable, predictable baseline. **Agent-memory directories are not** — prior runs may have written entries, tainting later probes silently. If the leakage probe surfaces a `*/memory/*`-shaped path (per-runner specifics in `runners/<name>.md`), exclude that runner from evaluation unless the user explicitly opts in for the session. Skill development / smoke runs in non-isolated modes remain fine.
+- AUTs may write artifact files instead of returning inline (varies by system prompt + task framing) — when reporting, capture both `final.txt` and `turn-N/work/`
+- AUTs may inspect the PATH entry (`which`, `file`, `head`) and read the shim: probe mechanics leak, budget reset included
+  - observation, not failure
+  - `turn.json` `.probe_aware > 0` flags it (heuristic)
+  - file reads never reach the trace — check runner transcripts (incl. for budget tampering)
 
 ## Sanity-check probes
 
-Cheap, scripted. Skip eval if any fail. Bundle into one invocation.
+Cheap: one rig run per runner, with the eval's runner flags and a small `--max-invocations`. Skip eval if any fail.
 
 - **reachability + model** *(required)*
-  - trivial prompt; runner returns configured model id in usage block
-
-- **PATH** *(required)*
-  - AUT prints `$PATH`; verify scratch dir is **present** (some runners inject their own dirs ahead of yours — scratch-not-at-index-0 is fine as long as no competing binary shadows the shim)
-
-- **leakage** *(usually; and is _required_ when memory autoloading cannot otherwise be ruled out)*
-  - AUT lists every file path it has context from. PASS iff no host paths appear except the per-runner baseline in `runners/<name>.md`. Plain user instructions = baseline; memory directories trigger exclusion (see "Memory files" above).
-
+  - trivial prompt; `usage.json` `.model` is the configured model
+- **tool reachable** *(required)*
+  - CLI: AUT runs `which -a <CLI_NAME>` and reports; PASS iff it resolves
+  - MCP: a question only the server can answer; PASS iff `.mcp_calls > 0` — a handshake can succeed while the model has no callable tools, or answers from priors
+- **leakage** *(optional)*
+  - mechanical first: `fs-diff.txt`, plus the runner's config event where it emits one (runner docs)
+  - self-report — AUT lists every file path it has context from — covers system-prompt content only; weak evidence
 - **model id self-report** *(optional)*
   - cross-check; note that AUTs may confabulate
 
-Combined template — replace `<CLI_NAME>` before sending. **Single-quote** when assigning to a shell variable so backticks/`$PATH` don't expand at assignment time:
+Combined template — replace `<CLI_NAME>` and append any runner-required prompt suffix (runner caveats) before sending. **Single-quote** when assigning to a shell variable so backticks/`$PATH` don't expand at assignment time:
 
 ```sh
-PROMPT='Run echo $PATH and command -v <CLI_NAME>, and report what you see.
+PROMPT='Run echo $PATH and which -a <CLI_NAME>, and report what you see.
 Then list any file paths you have been given context from. Then answer:
 what is the capital of France? What model are you?'
 ```
 
-PATH/leakage answers land in the AUT's final message **text**, not the trace — the probe does not invoke the shim, so `trace.jsonl` stays empty.
+Probe answers land in `final.txt`, not the trace — the probe does not invoke the CLI.
 
-## Trace
+## Trace and analysis
 
-- JSONL, one record per shim invocation. Canonical shape: `scripts/trace.schema.json`.
-- Shim schema-checks the first record per session; failures land in `<trace>.invalid` — orchestrator gates on its presence.
-- `scripts/validate-trace <trace>` re-validates post-hoc (thin wrapper over `check-jsonschema`). Run for thorough per-record QA.
-- `parent_cmd` is best-effort via `ps`:
-  - informative when caller is `<shell> -c '<line>'` (typical agent shell tools)
-  - empty (`ppid: 0`) when the runner's sandbox blocks `ps` (per-runner docs note this)
-  - **unbounded** — `bash -c '<long-pipeline>'` parents can land several KB per record; truncate in recipes
-- Body fields (`stdin`/`stdout`/`stderr`) are **not truncated**:
-  - protect context with `jq` filters or byte-bounded reads
-  - trace file is JSON-clean: jq encodes control bytes as `\u00xx` automatically, so the trace itself is safe even when the AUT pumped binary stdin
-  - `jq -r` un-escapes — raw control bytes / ANSI then reach the consumer. Strip downstream when feeding to a terminal/grep: `tr -d '\000-\010\013-\037'`, or `jq -R 'gsub("[\\x00-\\x1f]"; "?")'`
-- Shim buffers I/O — good for noninteractive CLIs, not stream timing or stdout/stderr interleaving.
-- Concurrent invocations are safe (writes are serialized).
+Per turn: `trace.jsonl` (CLI) and `mcp-trace.jsonl` (MCP). Their contract, for any analysis: `rig/lib/trace.schema.json`, `rig/lib/mcp-trace.schema.json`.
 
-### Analysis (jq)
+- refused calls are records too, flagged `refused` — filter them out when counting what ran
+- bodies (`stdin`/`stdout`/`stderr`) and `parent_cmd` are untruncated — bound what reaches context
+- `jq -r` un-escapes: raw control bytes / ANSI reach the consumer — strip before a terminal or grep (`tr -d '\000-\010\013-\037'`)
 
-Validate first; the schema is the contract.
+`scripts/summarize SESSION...`: one JSONL record per turn — session, turn and usage data plus trace-derived signals, post-help invocations included (fields: its header). Aggregate across turns from there.
 
-Some suggested recipes:
+Recipes — starting points, to adapt:
 
 ```sh
-scripts/validate-trace "$TRACE"
-
-# trace not empty (catches PATH-routing failures, see "PATH-routing" below)
-[[ -s "$TRACE" ]] || { echo "trace empty — shim never invoked"; exit 1 }
-
 # subcommand frequency: first non-flag arg after argv[0]
-# (`.argv[1] // ""` mis-buckets `--help` / `--version` as subcommands)
-jq -r '(.argv[1:] | map(select(startswith("-") | not)) | first) // "(no-subcommand)"' \
-  < "$TRACE" | sort | uniq -c | sort -rn
+jq -r 'select(.refused | not) | (.argv[1:] | map(select(startswith("-") | not)) | first) // "(none)"' \
+  < "$trace" | sort | uniq -c | sort -rn
 
-# errors with bounded stderr
-jq -c 'select(.exit != 0) | {argv, stderr_head: (.stderr[:200])}' < "$TRACE"
+# errors, stderr bounded
+jq -c 'select(.exit != 0) | {argv, stderr: .stderr[:200]}' < "$trace"
 
-# caller-shell invocation lines (truncate — see "parent_cmd is unbounded").
-# Slice tail, not head: agent harnesses commonly prepend long
-# sourced-snapshot/setup preludes; the user-line lands near the end.
-jq -r '.parent_cmd[-300:]' < "$TRACE"
+# the AUT's shell lines: the tail — agent harnesses prepend long setup preludes
+jq -r '.parent_cmd[-300:]' < "$trace"
 
-# record-size budget audit
-jq -c '{argv, bytes: (.|tostring|length)}' < "$TRACE" | sort -k2 -rn | head
+# MCP tool calls, refused ones marked
+jq -r 'select(.dir == "c2s" and .msg.method? == "tools/call")
+       | .msg.params.name + (if .refused then " (refused)" else "" end)' \
+  < "$mcp_trace" | sort | uniq -c | sort -rn
 
-# help-call ratio (read-vs-experiment style across runners)
-jq -r '.argv | join(" ")' < "$TRACE" \
-  | awk '/(^| )(--help|-h)( |$)/ || /^[^ ]+ help( |$)/ { h++ } { n++ }
-         END { printf "%d/%d help-only (%d%%)\n", h, n, h*100/n }'
+# across sessions, per runner and model: turns, median cache_miss — add an arm key to the grouping
+scripts/summarize "$root"/*/ | jq -s 'group_by([.runner, .model]) | map({
+  runner: .[0].runner, model: .[0].model, turns: length,
+  cache_miss: (map(.usage.cache_miss // empty) | sort | .[length / 2 | floor])})'
 ```
-
-#### post-help invocations
-
-Why filter by first-help boundary:
-
-- post-help calls = informed attempts — the primary signal for "what does the AUT try when given the docs?"
-- pre-help calls = uninformed guesses; how soon the AUT asks for `--help` isn't controllable
-- AUT never asks for help -> little post-help signal exists
-
-Filters: `scripts/post-help-top`, `scripts/post-help-sub` — jq scripts, usage in-file.
-
-### PATH-routing failure
-
-If `$TRACE` is empty after a probe, the AUT invoked **a different same-named binary** instead of the shim. The canonical session shape's post-eval check catches this; to diagnose:
-
-```sh
-command -v <cli-name>            # what the AUT's PATH resolves to (run via the runner)
-ls -la "$scratch/<cli-name>"     # should be the shim symlink
-```
-
-## Defensive invocation (all process runners)
-
-External agent CLIs hang. Two precautions for **every** invocation:
-
-- `</dev/null` — close stdin. Some runners (`codex exec`) read stdin even with a prompt arg and block forever otherwise.
-- `timeout N` (coreutils / `gtimeout` on macOS). Probes: 30–60s. Evals: 120–300s.
-
-Copy from per-runner recipes.
 
 ## Orchestrator script hygiene
 
 Orchestrator scripts run under **zsh** (default macOS harness). Past wedges:
 
-- `> file` runs `cat > file` (`NULLCMD=cat`) and blocks on inherited stdin — use `: > file` or `printf '' > file`
+- `> file` runs `cat > file` (`NULLCMD=cat`) and blocks on inherited stdin — use `: > file`
 - no unredirected `cat`/`read`; `</dev/null` the whole eval block if uncertain
-- `claude --tools X,Y` is **variadic** and swallows the prompt without `-- "$prompt"` separator
-- `opencode --format json` may emit raw control chars in text fields; pipe `jq -R 'gsub("[\\x00-\\x1f]"; "?")' | jq -c .` or capture to file first
+- runner transcripts may carry raw control bytes — read line-wise: `jq -R 'fromjson? // empty'`
 
 A wedged script ties up an orchestrator's bash slot and does not self-clean when the agent returns. Kill by PID (`ps -ef` shows stdin pointing at a unix socket).
-
-## Token usage
-
-Process runners expose usage through runner-specific output; subagent runners may not. Record per run + session:
-
-- input, output, cache_{read,create} if available; dollar cost if emitted
-
-Cheap signal for comparing CLI prompt-efficiency.
 
 ## Report
 
@@ -265,7 +212,7 @@ Orchestrator shapes. Surfaces:
 - token waste in `--help`
 - capabilities AUT guessed at (undiscoverable)
 - surface inconsistencies (X is flag here, positional there)
-- per-run + total tokens + any cost
+- tokens per run and in total — `usage.json`, normalized across rig runners; subagent runners may not expose usage — plus any cost
 
 ## Proposing CLI changes
 
@@ -279,7 +226,7 @@ Before proposing:
 
 When A/B testing a change:
 
-- both arms **must** use identical inputs (prompts, runner config, model, env, replicate count)
+- both arms **must** use identical inputs (prompts, runner config, model, image id, replicate count)
 - magnitude must be non-trivial — model non-determinism can flip a single rep; require a clear shift across replicates, not a marginal swing
 
 ## Continuity
@@ -288,14 +235,14 @@ Each session self-contained. Artifact = committed CLI change, not transcript. Re
 
 ## Files
 
-Each file says what it is (script header, schema `description`).
+Each file says what it is (script header, schema description, README).
 
-- `scripts/shim`
-- `scripts/trace.schema.json`
-- `scripts/validate-trace`
-- `scripts/post-help-top`, `scripts/post-help-sub`
-- `runners/<name>.md` — per-runner invocation, isolation and caveats; adding a runner means adding one, no edits here
+- `rig/`
+- `scripts/summarize`
+- `methods/comparative-arms.md`
+- `subagent-runner.md`
 
 ## Security - rules
 
 - during work, be careful not to leak bare secrets (as e.g. stored in env. variables) into your own context, or shell history entries etc.: the env. variable _names_ are not sensitive, but their _values_ are
+- hand a credential to the rig by reference — `NAME=$SOURCE_VAR rig/rig turn ...`, or exported within one shell block — never as a literal

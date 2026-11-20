@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""rig runner adapter: OpenAI Codex CLI, API-key auth."""
+import json
+import os
+import pathlib
+import subprocess
+
+import runner
+
+
+def command(a):
+    if a.no_tools:
+        runner.die("--no-tools unsupported (codex has no flag to drop its shell)")
+    if not (pathlib.Path.home() / ".codex/auth.json").exists():
+        subprocess.run(["codex", "login", "--with-api-key"], input=os.environ["OPENAI_API_KEY"],
+                       text=True, capture_output=True, check=True)
+    thread = a.state / "codex-thread"
+    cmd = ["codex", "exec", *(["resume", thread.read_text()] if a.cont else [])]
+    # The container is the sandbox: codex's own (bubblewrap) needs privileges
+    # containers lack. Web search off: a built-in tool that revoke cannot
+    # reach (pass-through `-c web_search="live"` restores it).
+    cmd += ["--model", a.model, "--json", "--skip-git-repo-check",
+            "--dangerously-bypass-approvals-and-sandbox", "-c", 'web_search="disabled"',
+            "--output-last-message", str(a.out / "final.txt")]
+    for name, s in a.mcp_servers.items():  # TOML values; JSON strings and arrays parse as such
+        cmd += ["-c", f"mcp_servers.{name}.command={json.dumps(s['command'])}",
+                "-c", f"mcp_servers.{name}.args={json.dumps(s['args'])}"]
+    if a.system_prompt:  # replaces the base instructions only
+        cmd += ["-c", f"model_instructions_file={json.dumps(a.system_prompt)}"]
+    return cmd + a.extra + ["--", a.prompt]
+
+
+def collect(ev, a):
+    started = [e["thread_id"] for e in ev if e.get("type") == "thread.started"]
+    if started and not a.cont:
+        (a.state / "codex-thread").write_text(started[0])
+    final = a.out / "final.txt"
+    u = [e.get("usage") or {} for e in ev if e.get("type") == "turn.completed"]
+
+    def total(k):
+        return sum(x.get(k) or 0 for x in u)
+
+    # cached and cache-write input are parts of input here, not additions
+    ends = [e["type"] for e in ev if e.get("type") in ("turn.completed", "turn.failed", "error")]
+    return final.read_text() if final.exists() else "", {
+        "model": a.model,
+        "input_tokens": total("input_tokens") - total("cached_input_tokens")
+        - total("cache_write_input_tokens"),
+        "output_tokens": total("output_tokens"),
+        "cache_read_tokens": total("cached_input_tokens"),
+        "cache_write_tokens": total("cache_write_input_tokens")
+        if any("cache_write_input_tokens" in x for x in u) else None,
+        "reasoning_tokens": total("reasoning_output_tokens"),
+        "stop": runner.last(ends),
+    }
+
+
+runner.main(["OPENAI_API_KEY"], ["codex", "--version"], command, collect)

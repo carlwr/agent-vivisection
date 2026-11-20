@@ -3,7 +3,7 @@
 
 ## Assumptions
 
-- common tools are available (e.g.: `jq`, `check-jsonschema`)
+- common tools are available (e.g.: `jq`, Python 3)
 
 - the orchestrator is a competent model/agent
   - -> can course-correct on problems
@@ -37,7 +37,9 @@ Guidelines:
 
 - the skill should document the running of the sanity probe in a way that makes it likely to float issues before the real AUT tests
 
-- some defensiveness in shell script style is warranted (early errors can be valuable in this context)
+- some defensiveness in script style is warranted (early errors can be valuable in this context)
+
+- after rig changes: `rig/test/run` — offline, seconds; then live runner checks on cheap models
 
 
 ## Documented recipes vs. committed scripts
@@ -57,29 +59,40 @@ noted tension between these two aspects:
 This tension requires good judgement and deliberate tradeoffs — there are no always-true-and-correct answers.
 
 
+## Why Python, not TypeScript
+
+- the rig is OS plumbing — `flock`, `select` on stdin, tar, subcommand CLIs — all in Python's stdlib; Node lacks most, needing deps or workarounds
+- no dependencies: files are copied into containers and run as is; no Node to pin on host or image
+- Node's non-blocking stdio is a hazard for a shim that must pass I/O through untouched
+- types don't decide it: checking needs a toolchain either way; dataclass records carry most of the benefit
+
+
 ## Running the skill/acting as the orchestrator
 
 all meta-testing of the skill should:
 
-- use maximally cheap agents (e.g. Haiku, GPT-5.4-mini)
+- use maximally cheap agents (e.g. Haiku; the fast/affordable OpenAI tier)
 
 - use AUT tasks that are expected not to invite to long chains of reasoning and invocations of the binary (still, the tasks must be tailored so that models cannot easily answer from memory, but will be likely to invoke the binary)
 
-- **always set a very conservative invocation budget** (`VIVI_MAX_INVOCATIONS=3–5`) and pair with `claude -p --max-budget-usd` when applicable — this is infrastructure testing, not the real probe; total session cost belongs in cents
+- **always set a very conservative invocation budget** (`rig turn --max-invocations 3–5`) and pair with a cost cap when the runner has one (claude: `-- --max-budget-usd`) — this is infrastructure testing, not the real probe; total session cost belongs in cents
 
 
 ## Local/machine-specific notes
 
 (This section is added as an exception.)
 
-runners vs. models/plans available:
-- `claude`: Anthropic models
-- `codex`, `opencode`: OpenAI models
+rig runners vs. auth: API keys only, for now — subscription auth (Anthropic, OpenAI) is not wired into the rig
+
+- `claude`: Anthropic API key
+- `codex`: OpenAI API key
+- `opencode`: the model provider's key, e.g. Deepseek's; free-tier `opencode/*` models need none, for mechanics smoke tests
+- `deepseek`: prepaid API key
 
 
 ## Misc.
 
-- `claude-subagent`: mostly useful as a first shake-down - `claude-process` is what exercises the skill fully
+- `claude-subagent`: mostly useful as a first shake-down - the rig runners are what exercise the skill fully
 
 - for changes/improvements of the skill, documenting why-s/rationales is generally preferred -> protects against future edits/refactoring losing the improvements
 
@@ -88,21 +101,7 @@ runners vs. models/plans available:
 
 ## TBD notes (ignore unless instructed by user)
 
-- Skill should tell orchestrator to create tasks and exams before it learns
-anything about the CLI (except for its topic etc), e.g. don't
-read its help or its code prior to creating tasks and exams; if a zsh
-reference is needed use `man zsh` - this avoids bias/inadvertently tailoring
-the exams/tasks to the current CLI design choices (which is what we want to
-test/challenge)
-
 - test and verify that agents can invoke batch mode properly (the only mode
 that exercises stdin of the cli)
 
-- protect AUT contexts mechanically
-
 - cost/rate limit queries
-
-- is exam mode broken?
-
-- central for analysis: the cli invocations _after --help is invoked the
-first time_ - filter out invocations before that; possibly per subcommand

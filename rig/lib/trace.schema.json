@@ -1,0 +1,67 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "trace shim record",
+  "description": "One record per CLI invocation through the shim, refused ones included. The trace file is JSONL: one record per line.",
+  "type": "object",
+  "required": [
+    "ts",
+    "argv",
+    "cwd",
+    "pid",
+    "ppid",
+    "parent_cmd",
+    "stdin",
+    "stdout",
+    "stderr",
+    "exit"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "ts": {
+      "type": "number",
+      "description": "Unix epoch seconds, fractional, taken just before the real binary starts."
+    },
+    "argv": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 1,
+      "description": "Full argv; argv[0] is the CLI's name, not the real binary's path."
+    },
+    "cwd": {
+      "type": "string",
+      "description": "Working directory of the invocation."
+    },
+    "pid": {
+      "type": "integer",
+      "description": "The shim's PID."
+    },
+    "ppid": {
+      "type": "integer",
+      "description": "The caller's PID."
+    },
+    "parent_cmd": {
+      "type": "string",
+      "description": "The caller's command line, best-effort. When the caller is `bash -c '<line>'` / `zsh -c '<line>'` (typical for agent shell tools), it holds the AUT's pipeline and redirects, often after a long setup prelude: read its tail. Unbounded; empty when unknown."
+    },
+    "stdin": {
+      "type": "string",
+      "description": "Bytes pending on stdin within 0.2 s, invalid UTF-8 replaced. Empty for a TTY, or when nothing was pending."
+    },
+    "stdout": {
+      "type": "string",
+      "description": "Everything the real binary wrote to stdout, invalid UTF-8 replaced. Not truncated."
+    },
+    "stderr": {
+      "type": "string",
+      "description": "Everything the real binary wrote to stderr, invalid UTF-8 replaced. Not truncated. For a refused invocation: the refusal message."
+    },
+    "exit": {
+      "type": "integer",
+      "description": "Exit status of the real binary; 128+N when killed by signal N; 127 when refused or not executable."
+    },
+    "refused": {
+      "const": true,
+      "description": "Present when the invocation budget was spent: the real binary did not run."
+    }
+  }
+}

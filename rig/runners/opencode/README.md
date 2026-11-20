@@ -1,0 +1,32 @@
+# Runner: opencode
+
+opencode CLI (`opencode run`). Credentials follow the model's provider — name them at start, e.g. `rig start ... --model deepseek/deepseek-flash --env DEEPSEEK_API_KEY`.
+
+## Models
+
+`provider/id`. List per provider, with its key set:
+
+```sh
+docker run --rm -e DEEPSEEK_API_KEY aut-rig opencode models deepseek
+```
+
+- ids may differ from the provider's canonical naming and shift across versions
+- free `opencode/*` models need no key: mechanics smoke tests only — silent rate caps, catalog churn
+
+## Tools
+
+- its own set, incl. task/todo-style tools
+- pass-through `--tools LIST` (the adapter's): comma-separated built-in names as in transcript `tool_use` events, e.g. `bash`; keeps only those, plus the MCP servers' tools; unknown names pass silently
+- `--no-tools`: none
+- MCP servers: a config file outside the work dir, via `OPENCODE_CONFIG`
+
+## System prompt
+
+- `rig start --system-prompt`: the run agent's prompt, replacing the provider prompt; opencode still adds its environment section
+- tool schemas outweigh the system prompt: `--tools` is the larger saving
+
+## Caveats
+
+- unknown flags parse silently: a renamed pass-through flag keeps "working" without effect — check `opencode run --help`
+- a bad model id: one error event, exit 0, no agent turns — check `final.txt` / `usage.json`
+- `final.txt`: the last text event; `usage.json` sums step events

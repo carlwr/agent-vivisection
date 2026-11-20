@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""rig runner adapter: opencode CLI. Credentials follow the model's provider
+(e.g. DEEPSEEK_API_KEY for deepseek/*): name them via `rig start --env`.
+
+Pass-through: `--tools LIST` (comma-separated built-in names) is the
+adapter's; the rest goes to `opencode run`."""
+import argparse
+import json
+import os
+import pathlib
+
+import runner
+
+
+def command(a):
+    p = argparse.ArgumentParser(prog="opencode adapter", allow_abbrev=False)
+    p.add_argument("--tools")
+    o, extra = p.parse_known_args(a.extra)
+    # MCP servers, system prompt, tools: a config file outside the AUT's work
+    # dir, applied to `run`'s agent. A prompt replaces the provider prompt;
+    # opencode still adds its environment section.
+    build = {}
+    if a.system_prompt:
+        build["prompt"] = pathlib.Path(a.system_prompt).read_text()
+    if a.no_tools:
+        build["tools"] = {"*": False}
+    elif o.tools:  # the listed built-ins, plus every MCP server's tools
+        build["tools"] = {"*": False, **dict.fromkeys(o.tools.split(","), True),
+                          **{f"{s}_*": True for s in a.mcp_servers}}
+    config = {"mcp": {n: {"type": "local", "command": [s["command"], *s["args"]], "enabled": True}
+                      for n, s in a.mcp_servers.items()},
+              "agent": {"build": build}}
+    path = a.state / "opencode.json"
+    path.write_text(json.dumps(config))
+    os.environ["OPENCODE_CONFIG"] = str(path)
+    # --pure: no external plugins. --auto: approve tool calls. Unknown flags
+    # parse silently — a renamed flag keeps "working" without effect.
+    cmd = ["opencode", "run", "--pure", "--auto", "--model", a.model, "--format", "json",
+           "--dir", str(runner.WORK)]
+    if a.cont:
+        cmd += ["--session", (a.state / "opencode-session").read_text()]
+    return cmd + extra + ["--", a.prompt]
+
+
+def collect(ev, a):
+    sid = next((e["sessionID"] for e in ev if e.get("sessionID")), None)
+    if sid and not a.cont:
+        (a.state / "opencode-session").write_text(sid)
+    texts = [(e.get("part") or {}).get("text", "") for e in ev if e.get("type") == "text"]
+    steps = [e.get("part") or {} for e in ev if e.get("type") == "step_finish"]
+
+    def total(*path):
+        def get(d):
+            for k in path:
+                d = (d or {}).get(k)
+            return d or 0
+        return sum(get(s) for s in steps)
+
+    return runner.last(texts, ""), {
+        "model": a.model,
+        "input_tokens": total("tokens", "input"),
+        "output_tokens": total("tokens", "output"),
+        "cache_read_tokens": total("tokens", "cache", "read"),
+        "cache_write_tokens": total("tokens", "cache", "write"),
+        "reasoning_tokens": total("tokens", "reasoning"),
+        "cost_usd": total("cost"),
+        "model_calls": len(steps),
+        "stop": runner.last(steps, {}).get("reason"),
+    }
+
+
+runner.main([], ["opencode", "--version"], command, collect)

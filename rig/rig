@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""rig — run agents-under-test (AUTs) in throwaway containers.
+
+A session is one container plus one AUT conversation; each turn continues it.
+Tools under test are copied in, traced (CLIs by the shim, MCP servers by
+mcp-proxy), and can be revoked between turns. Files are copied in and out,
+never bind-mounted: no host path is visible inside, and session dirs work
+wherever the docker engine's shared folders end.
+
+Requires: docker (any engine reachable via `docker`), Python 3.9+.
+"""
+import argparse
+import io
+import json
+import os
+import pathlib
+import random
+import re
+import shlex
+import subprocess
+import sys
+import tarfile
+import time
+
+RIG = pathlib.Path(__file__).resolve().parent
+IMAGE = os.environ.get("RIG_IMAGE", "aut-rig")
+P = "/opt/rig"
+# the rig's python survives a variant hiding python3; -E -s: the AUT's env can't reach it
+PY = [f"{P}/bin/python3", "-E", "-s"]
+WRAPPER = f"""#!/bin/sh
+export VIVI_NAME={{name}} VIVI_REAL_BIN={P}/tools/{{name}}
+. {P}/state/turn.env
+exec {' '.join(PY)} {P}/lib/shim "$@"
+"""
+MACHO = {b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
+         b"\xca\xfe\xba\xbe"}
+ELF_MACHINE = {"x86_64": 0x3E, "amd64": 0x3E, "aarch64": 0xB7, "arm64": 0xB7}
+
+
+def die(msg):
+    sys.exit(f"rig: {msg}")
+
+
+def docker(*args, input=None, check=True):
+    p = subprocess.run(["docker", *args], input=input, capture_output=True)
+    if check and p.returncode:
+        err = p.stderr.decode(errors="replace").strip() or f"exit {p.returncode}"
+        die(f"docker {args[0]}: {err}")
+    return p.stdout.decode(errors="replace").strip() if p.returncode == 0 else None
+
+
+def need_docker():
+    if docker("info", check=False) is None:
+        die("no docker engine reachable via `docker` (e.g. `colima start`)")
+
+
+def image_id(img):
+    return docker("image", "inspect", "-f", "{{.Id}}", img, check=False)
+
+
+def need_image(tag):
+    i = image_id(f"{IMAGE}:{tag}")
+    if not i:
+        hint = f" --variant {tag} ..." if tag != "latest" else ""
+        die(f"image {IMAGE}:{tag} missing; run: rig build{hint}")
+    return i
+
+
+def label(img, key):
+    return docker("image", "inspect", "-f", f'{{{{index .Config.Labels "{key}"}}}}', img)
+
+
+def put(ctr, files):
+    """Copy files in, root-owned: {container path: (bytes, mode)}."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for path, (data, mode) in files.items():
+            ti = tarfile.TarInfo(path.lstrip("/"))
+            ti.size, ti.mode, ti.mtime = len(data), mode, time.time()
+            t.addfile(ti, io.BytesIO(data))
+    docker("cp", "-q", "-", f"{ctr}:/", input=buf.getvalue())
+
+
+def load(s):
+    f = s / "session.json"
+    if not f.is_file():
+        die(f"no session at {s}")
+    return json.loads(f.read_text())
+
+
+def save(s, d):
+    (s / "session.json").write_text(json.dumps(d, indent=2) + "\n")
+
+
+def live(s):
+    d = load(s)
+    if docker("inspect", "-f", "{{.State.Running}}", d["container"], check=False) != "true":
+        die(f"container {d['container']} is not running")
+    return d
+
+
+def jsonl(f):
+    recs = []
+    for line in f.read_bytes().splitlines() if f.exists() else []:
+        try:
+            recs.append(json.loads(line))
+        except ValueError:
+            pass
+    return recs
+
+
+def check_binary(src, arch):
+    """Tools are Linux executables for the engine's architecture; scripts pass."""
+    head = src.open("rb").read(20)
+    if head[:4] in MACHO:
+        die(f"{src} is a macOS binary; the container runs Linux")
+    if head[:4] == b"\x7fELF" and len(head) == 20:
+        machine = int.from_bytes(head[18:20], "little" if head[5] == 1 else "big")
+        if ELF_MACHINE.get(arch, machine) != machine:
+            die(f"{src}: built for another architecture than the engine's ({arch})")
+
+
+# --- commands ---
+
+def build(a):
+    need_docker()
+    if not a.variant:
+        if a.man or a.apt or a.hide or a.shell:
+            die("--man, --apt, --hide, --shell need --variant")
+        print(docker("build", "-q", *(["--no-cache", "--pull"] if a.refresh else []),
+                     "-t", f"{IMAGE}:latest", str(RIG / "image")))
+        return 0
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", a.variant) or a.variant == "latest":
+        die(f"bad variant name: {a.variant}")
+    if a.refresh:
+        die("--refresh rebuilds the base; rebuild variants after it")
+    base, shell = need_image("latest"), a.shell or "/bin/bash"
+    spec = json.dumps({"man": a.man, "apt": a.apt, "hide": a.hide, "shell": shell})
+    args = {"BASE": f"{IMAGE}:latest", "MAN": int(a.man), "APT": " ".join(a.apt),
+            "HIDE": " ".join(a.hide), "AUT_SHELL": shell}
+    labels = {"rig.variant": spec, "rig.build": shlex.join(sys.argv[2:]), "rig.base": base}
+    print(docker("build", "-q", "-f", str(RIG / "image/variant.Dockerfile"),
+                 *[x for k, v in args.items() for x in ("--build-arg", f"{k}={v}")],
+                 *[x for k, v in labels.items() for x in ("--label", f"{k}={v}")],
+                 "-t", f"{IMAGE}:{a.variant}", str(RIG / "image")))
+    return 0
+
+
+def start(a, s):
+    adapter = pathlib.Path(a.runner) if "/" in a.runner else RIG / "runners" / a.runner / "adapter"
+    if not adapter.is_file():
+        die(f"unknown runner: {a.runner}")
+    if (s / "session.json").exists():
+        die(f"session exists: {s}")
+    tools = {}
+    for kind, specs in (("tool", a.tool), ("mcp", a.mcp)):
+        for spec in specs:
+            name, sep, src = spec.partition("=")
+            src = pathlib.Path(src).expanduser().resolve()
+            if not sep or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+                die(f"--{kind} wants NAME=PATH: {spec}")
+            if not (src.is_file() and os.access(src, os.X_OK)):
+                die(f"not an executable file: {src}")
+            if name in tools:
+                die(f"tool name used twice: {name}")
+            tools[name] = {"kind": kind, "source": str(src), "active": True}
+    for name in a.env:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            die(f"--env wants a variable name: {name}")
+    sp = a.system_prompt
+    if sp and not (sp.is_file() and sp.stat().st_size):
+        die(f"--system-prompt wants a non-empty file: {sp}")
+    need_docker()
+    tag = a.variant or "latest"
+    img, iid = f"{IMAGE}:{tag}", need_image(tag)
+    if tag != "latest" and label(img, "rig.base") != image_id(f"{IMAGE}:latest"):
+        die(f"variant {tag} predates the base image; rebuild: rig build {label(img, 'rig.build')}")
+    arch = docker("info", "--format", "{{.Architecture}}")
+    for t in tools.values():
+        check_binary(pathlib.Path(t["source"]), arch)
+
+    s.mkdir(parents=True, exist_ok=True)
+    ctr = f"aut-rig-{re.sub(r'[^A-Za-z0-9_.-]', '-', s.name)}-{random.randrange(1 << 15)}"
+    docker("run", "-d", "--init", "--name", ctr, img, "sleep", "infinity")
+    variant = label(img, "rig.variant")
+    d = {"container": ctr, "runner": a.runner, "model": a.model, "image": img, "image_id": iid,
+         "variant": json.loads(variant) if variant.startswith("{") else None, "turns": 0,
+         "tools": tools, "env": a.env, "system_prompt": sp.read_text() if sp else None}
+    save(s, d)  # from here on, `rig stop` cleans up
+
+    # root-owned: the AUT can run, not modify
+    files = {f"{P}/lib/{f.name}": (f.read_bytes(), 0o755 if os.access(f, os.X_OK) else 0o644)
+             for f in (RIG / "lib").iterdir() if f.is_file()}
+    files[f"{P}/lib/adapter"] = (adapter.read_bytes(), 0o755)
+    if sp:
+        files[f"{P}/state/system-prompt.txt"] = (sp.read_bytes(), 0o644)
+    for name, t in tools.items():
+        files[f"{P}/tools/{name}"] = (pathlib.Path(t["source"]).read_bytes(), 0o755)
+        # The AUT finds a CLI where installed tools live; the wrapper routes it
+        # through the shim. MCP servers stay off PATH: agent CLIs launch them
+        # through mcp-proxy.
+        if t["kind"] == "tool":
+            files[f"/usr/local/bin/{name}"] = (WRAPPER.format(name=name).encode(), 0o755)
+    put(ctr, files)
+
+    info = json.loads(docker("exec", ctr, *PY, f"{P}/lib/adapter", "--info"))
+    d.update(runner_version=info["version"], runner_env=info["env"])
+    save(s, d)
+    print(f"session {s}: {a.runner} {info['version']}, tools: {', '.join(tools) or 'none'}")
+    return 0
+
+
+def turn(a, s):
+    d = live(s)
+    ctr, prompt = d["container"], a.prompt_file
+    if not (prompt.is_file() and prompt.stat().st_size):
+        die("turn needs --prompt-file (non-empty)")
+    n = d["turns"] + 1
+    out, dst = f"{P}/out/turn-{n}", s / f"turn-{n}"
+    if dst.exists():
+        die(f"{dst} exists")
+    # credentials, runner-declared and session --env, forwarded by name: values stay off argv
+    names = d["runner_env"] + d["env"]
+    missing = [v for v in names if not os.environ.get(v)]
+    if missing:
+        die(f"not set (forwarded to the {d['runner']} runner): {', '.join(missing)}")
+    cap = str(a.max_invocations)
+    # the turn's MCP servers, as {name: {command, args}}; adapters translate it
+    mcp = {} if a.no_tools else {
+        k: {"command": PY[0], "args": [*PY[1:], f"{P}/lib/mcp-proxy", "--name", k,
+                                       "--trace", f"{out}/mcp-trace.jsonl", "--cap", cap,
+                                       "--", f"{P}/tools/{k}"]}
+        for k, t in d["tools"].items() if t["kind"] == "mcp" and t["active"]}
+    docker("exec", ctr, "mkdir", "-p", out)
+    put(ctr, {
+        f"{P}/state/turn.env": (f"export VIVI_TRACE_FILE={out}/trace.jsonl "
+                                f"VIVI_MAX_INVOCATIONS={cap}\n".encode(), 0o644),
+        f"{P}/state/mcp.json": (json.dumps(mcp).encode(), 0o644),
+        f"{P}/state/prompt.txt": (prompt.read_bytes(), 0o644)})
+
+    cmd = ["docker", "exec", *[x for v in names for x in ("-e", v)], ctr, *PY, f"{P}/lib/adapter",
+           "--model", d["model"], "--prompt-file", f"{P}/state/prompt.txt", "--out-dir", out,
+           "--timeout", str(a.timeout), "--mcp", f"{P}/state/mcp.json"]
+    cmd += ["--continue"] * (n > 1) + ["--no-tools"] * a.no_tools
+    if d["system_prompt"] is not None:
+        cmd += ["--system-prompt", f"{P}/state/system-prompt.txt"]
+    t0 = time.monotonic()
+    rc = subprocess.run([*cmd, "--", *a.extra], stdin=subprocess.DEVNULL).returncode
+    wall = time.monotonic() - t0
+
+    docker("cp", "-q", f"{ctr}:{out}", str(dst))
+    docker("cp", "-q", f"{ctr}:/home/user/work", str(dst / "work"))
+    (dst / "prompt.txt").write_bytes(prompt.read_bytes())
+
+    # an AUT can read its runner's credentials (e.g. via `env`): scrub outputs
+    secrets, redacted = [os.environ[v].encode() for v in names], []
+    for f in sorted(dst.rglob("*")):
+        if f.is_file() and not f.is_symlink():
+            data = new = f.read_bytes()
+            for x in secrets:
+                new = new.replace(x, b"[redacted]")
+            if new != data:
+                f.write_bytes(new)
+                redacted.append(str(f.relative_to(dst)))
+
+    trace = jsonl(dst / "trace.jsonl")
+    calls = [r for r in jsonl(dst / "mcp-trace.jsonl") if r.get("dir") == "c2s"
+             and isinstance(r.get("msg"), dict) and r["msg"].get("method") == "tools/call"]
+    refused = sum(1 for r in trace + calls if r.get("refused"))
+    # an AUT that read its wrapper, the shim or the rig's files leaves their
+    # internals in its transcript
+    aware = sum(1 for f in dst.glob("transcript.*") for line in f.read_bytes().splitlines()
+                if re.search(rb"/opt/rig|VIVI|mcp-proxy", line))
+    t = {"turn": n, "exit": rc, "timed_out": rc == 124, "wall_s": round(wall, 1),
+         "tools": [k for k, v in d["tools"].items() if v["active"]],
+         "invocations": len(trace) - sum(1 for r in trace if r.get("refused")),
+         "mcp_calls": len(calls) - sum(1 for r in calls if r.get("refused")),
+         "refused": refused, "probe_aware": aware, "redacted": redacted}
+    (dst / "turn.json").write_text(json.dumps(t, indent=2) + "\n")
+    d["turns"] = n
+    save(s, d)
+    print(f"turn {n}: exit {rc}, {wall:.0f}s, {t['invocations']} CLI invocations, "
+          f"{t['mcp_calls']} MCP calls, {refused} refused -> {dst}")
+    return rc
+
+
+def revoke(a, s):
+    d = live(s)
+    t = d["tools"].get(a.tool)
+    if not (t and t["active"]):
+        die(f"no active tool {a.tool}")
+    docker("exec", "-u", "root", d["container"], "rm", "-f", f"/usr/local/bin/{a.tool}",
+           f"{P}/tools/{a.tool}")
+    t["active"] = False
+    save(s, d)
+    print(f"revoked {a.tool}")
+    return 0
+
+
+def stop(a, s):
+    d = load(s)
+    diff = docker("diff", d["container"], check=False)
+    if diff is not None:
+        lines = [x for x in diff.splitlines() if not x[2:].startswith(P)]
+        (s / "fs-diff.txt").write_text("".join(x + "\n" for x in lines))
+        docker("rm", "-f", d["container"])
+    d["stopped"] = True
+    save(s, d)
+    return 0
+
+
+def run(a, s):
+    try:
+        start(a, s)
+    except SystemExit:
+        if (s / "session.json").exists():
+            stop(a, s)
+        raise
+    try:
+        return turn(a, s)
+    finally:
+        stop(a, s)
+
+
+def gc(a):
+    need_docker()
+    ids = (docker("ps", "-aq", "--filter", "name=^aut-rig-") or "").split()
+    if ids:
+        docker("rm", "-f", *ids)
+    print(f"removed {len(ids)} container(s)")
+    return 0
+
+
+def main():
+    argv = sys.argv[1:]
+    cut = argv.index("--") if "--" in argv else len(argv)
+    p = argparse.ArgumentParser(prog="rig", description=__doc__.split("\n\n")[1],
+                                epilog="Runners: runners/*/; per-runner -- ARGS: their README.")
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+    sess = argparse.ArgumentParser(add_help=False)
+    sess.add_argument("session", type=pathlib.Path, help="the session's host dir, created by start")
+    so = argparse.ArgumentParser(add_help=False)
+    so.add_argument("--runner", required=True, help="runners/NAME, or a path to an adapter")
+    so.add_argument("--model", required=True, help="an id the runner accepts (its README)")
+    so.add_argument("--tool", action="append", default=[], metavar="NAME=PATH",
+                    help="a CLI on PATH, traced by the shim")
+    so.add_argument("--mcp", action="append", default=[], metavar="NAME=PATH",
+                    help="a stdio MCP server, traced by mcp-proxy")
+    so.add_argument("--env", action="append", default=[], metavar="NAME",
+                    help="a credential to forward beyond the runner's own")
+    so.add_argument("--variant", metavar="NAME", help="an image built with build --variant")
+    so.add_argument("--system-prompt", type=pathlib.Path, metavar="FILE",
+                    help="replaces the runner's own system prompt, for the whole session")
+    to = argparse.ArgumentParser(add_help=False)
+    to.add_argument("--prompt-file", type=pathlib.Path, required=True, metavar="FILE")
+    to.add_argument("--max-invocations", type=int, default=0, metavar="N",
+                    help="per tool and turn; past it, calls are refused (default 0: no cap)")
+    to.add_argument("--timeout", type=int, default=300, metavar="SECS", help="default 300")
+    to.add_argument("--no-tools", action="store_true",
+                    help="no tools at all this turn, where the runner supports it")
+    b = sub.add_parser("build", help="build the base image, or a variant: a thin layer on it")
+    b.add_argument("--refresh", action="store_true", help="base: newest agent CLIs")
+    b.add_argument("--variant", metavar="NAME")
+    b.add_argument("--man", action="store_true", help="man-db plus every package's man pages")
+    b.add_argument("--apt", action="append", default=[], metavar="PKG", help="an extra package")
+    b.add_argument("--hide", action="append", default=[], metavar="GLOB",
+                   help="commands moved off PATH, by basename glob")
+    b.add_argument("--shell", metavar="PATH", help="the AUT's tool shell (default /bin/bash)")
+    sub.add_parser("start", parents=[sess, so], help="create a session")
+    sub.add_parser("turn", parents=[sess, to],
+                   help="one AUT turn, continuing the session; -- ARGS reach the runner's CLI")
+    sub.add_parser("run", parents=[sess, so, to], help="start, turn, stop")
+    sub.add_parser("revoke", parents=[sess], help="remove a tool before the next turn") \
+        .add_argument("tool")
+    sub.add_parser("stop", parents=[sess], help="record fs-diff.txt; remove the container")
+    sub.add_parser("gc", help="remove all session containers")
+    a = p.parse_args(argv[:cut])
+    a.extra = argv[cut + 1:]
+    if cut < len(argv) and a.cmd not in ("turn", "run"):
+        p.error("-- ARGS: turn and run only")
+    cmd = globals()[a.cmd]
+    return cmd(a) if a.cmd in ("build", "gc") else cmd(a, a.session.expanduser().resolve())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

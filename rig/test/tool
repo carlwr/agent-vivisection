@@ -1,0 +1,6 @@
+#!/bin/sh
+# Self-test CLI: prints its arguments, copies stdin, exits with its first
+# argument when numeric.
+printf '%s\n' "$*"
+cat
+case $1 in [0-9]*) exit "$1" ;; esac

@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Summarize rig sessions as JSONL, one record per turn: the session's runner,
+model and image; turn.json; usage.json plus cache_miss; and from the traces
+(refused calls left out):
+
+  subcommands    {first non-flag arg: count}
+  help_calls     calls with --help / -h, or a `help` subcommand
+  errors         [{argv, stderr: its head}] of nonzero exits
+  post_help      argv after the first help call, help calls dropped
+  post_help_sub  {sub: argv of sub after its first help call}
+  mcp_tools      {tool: count}
+
+Post-help calls are informed attempts: the primary signal for what an AUT
+tries given the docs. Pre-help calls are guesses; an AUT that never asks for
+help leaves little post-help signal.
+
+Usage: summarize SESSION_DIR... > turns.jsonl
+"""
+import json
+import pathlib
+import sys
+from collections import Counter
+
+HELP = ("--help", "-h")
+
+
+def jsonl(f):
+    for line in f.read_bytes().splitlines() if f.exists() else []:
+        try:
+            yield json.loads(line)
+        except ValueError:
+            pass
+
+
+def read(f):
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+def sub_of(argv):
+    return next((x for x in argv[1:] if not x.startswith("-")), None)
+
+
+def help_target(argv):
+    """None: not a help call; "": top-level help; else the subcommand's."""
+    if argv[1:2] == ["help"]:
+        return argv[2] if len(argv) > 2 else ""
+    return (sub_of(argv) or "") if any(x in HELP for x in argv[1:]) else None
+
+
+def after_first(recs, is_boundary, keep):
+    t0 = next((r["ts"] for r in recs if is_boundary(r)), None)
+    return [" ".join(r["argv"]) for r in recs
+            if t0 is not None and r["ts"] > t0 and keep(r)]
+
+
+def turn(session, d, td):
+    t, u = read(td / "turn.json"), read(td / "usage.json")
+    if u.get("input_tokens") is not None:
+        u["cache_miss"] = u["input_tokens"] + (u.get("cache_write_tokens") or 0)
+    recs = sorted((r for r in jsonl(td / "trace.jsonl") if not r.get("refused")),
+                  key=lambda r: r["ts"])
+    helps = [r for r in recs if help_target(r["argv"]) is not None]
+    subs = {help_target(r["argv"]) for r in helps} - {""}
+    calls = [(r["msg"].get("params") or {}).get("name") for r in jsonl(td / "mcp-trace.jsonl")
+             if r.get("dir") == "c2s" and not r.get("refused") and isinstance(r.get("msg"), dict)
+             and r["msg"].get("method") == "tools/call"]
+    return {
+        "session": str(session), "turn": t.get("turn"),
+        **{k: d.get(k) for k in ("runner", "model", "image_id", "runner_version", "variant")},
+        **{k: v for k, v in t.items() if k != "turn"},
+        "usage": u,
+        "subcommands": dict(Counter(sub_of(r["argv"]) or "(none)" for r in recs)),
+        "help_calls": len(helps),
+        "errors": [{"argv": r["argv"], "stderr": r["stderr"][:200]} for r in recs if r["exit"]],
+        "post_help": after_first(recs, lambda r: help_target(r["argv"]) is not None,
+                                 lambda r: help_target(r["argv"]) is None),
+        "post_help_sub": {s: after_first(recs, lambda r, s=s: help_target(r["argv"]) == s,
+                                         lambda r, s=s: sub_of(r["argv"]) == s
+                                         and help_target(r["argv"]) is None)
+                          for s in sorted(subs)},
+        "mcp_tools": dict(Counter(calls)),
+    }
+
+
+def main(dirs):
+    if not dirs:
+        sys.exit(__doc__.rsplit("\n\n", 1)[1].strip())
+    for s in map(pathlib.Path, dirs):
+        if not (s / "session.json").is_file():
+            sys.exit(f"summarize: not a rig session: {s}")
+        d = read(s / "session.json")
+        for td in sorted(s.glob("turn-*"), key=lambda p: int(p.name[5:])):
+            print(json.dumps(turn(s, d, td), ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Rig self-test, offline: a scripted runner (no model, no API key) drives the
+shim, mcp-proxy, budgets under concurrency, revoke, --no-tools, timeout,
+redaction and copy-out in real containers, and checks every trace record
+against its schema. Needs docker and the base image.
+
+Usage: run [--keep DIR]   (keeps the session dirs, e.g. for a look)
+"""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+
+T = pathlib.Path(__file__).resolve().parent
+SECRET = "rig-test-secret-0451"
+TYPES = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float),
+         "boolean": bool}
+fails, stderr = [], [""]
+
+
+def valid(x, s):
+    """x against JSON Schema s: the draft-07 keywords the trace schemas use;
+    any other keyword fails loudly, so a schema edit can't pass unchecked."""
+    unknown = set(s) - {"$schema", "title", "description", "type", "required", "properties",
+                        "additionalProperties", "items", "minItems", "enum", "const"}
+    assert not unknown, f"validator lacks: {unknown}"
+    t = s.get("type")
+    if t and (not isinstance(x, TYPES[t]) or isinstance(x, bool) and t != "boolean"):
+        return False
+    if "const" in s and (type(x) is not type(s["const"]) or x != s["const"]):
+        return False
+    if "enum" in s and x not in s["enum"]:
+        return False
+    if isinstance(x, dict):
+        props = s.get("properties", {})
+        if not set(s.get("required", [])) <= set(x) \
+                or s.get("additionalProperties") is False and not set(x) <= set(props):
+            return False
+        return all(valid(v, props[k]) for k, v in x.items() if k in props)
+    if isinstance(x, list):
+        return len(x) >= s.get("minItems", 0) and all(valid(v, s.get("items", {})) for v in x)
+    return True
+
+
+def check(ok, what):
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        fails.append(what)
+        print(f"     last rig stderr: {stderr[0].strip()}")
+
+
+def rig(*args):
+    env = {**os.environ, "RIG_TEST_SECRET": SECRET, "RIG_TEST_EXTRA": "extra-credential-0451"}
+    p = subprocess.run([str(T.parent / "rig"), *map(str, args)], capture_output=True, text=True, env=env)
+    stderr[0] = p.stderr
+    return p
+
+
+def jsonl(f):
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def read(f):
+    return json.loads(f.read_text())
+
+
+def main(tmp):
+    def turn(s, code, *opts):
+        f = tmp / "prompt.py"
+        f.write_text(textwrap.dedent(code))
+        r = rig("turn", s, "--prompt-file", f, *opts)
+        d = s / f"turn-{read(s / 'session.json')['turns']}"
+        return r.returncode, d, read(d / "turn.json"), jsonl(d / "trace.jsonl"), (d / "final.txt").read_text()
+
+    sp = tmp / "system-prompt.txt"
+    sp.write_text("SP-MARKER")
+    s = tmp / "s1"
+    base = ["--runner", T / "adapter", "--model", "none"]
+    r = rig("start", s, *base, "--tool", f"tool={T / 'tool'}", "--mcp", f"echo={T / 'mcp-server'}",
+            "--env", "RIG_TEST_EXTRA", "--system-prompt", sp)
+    check(r.returncode == 0, "start")
+    if r.returncode:
+        return
+    d = read(s / "session.json")
+    check(d["runner_version"] == "self-test" and d["runner_env"] == ["RIG_TEST_SECRET"],
+          "start: runner --info recorded")
+
+    rc, t, tj, tr, final = turn(s, r"""
+        print(json.dumps(CONTRACT))
+        print(sh("tool 0 one"))
+        print(sh("printf 'in\\n' | tool 3 two"))
+        print(sh("tool --help"))
+        print(sh("tool 0 four"))
+        for x in "abcd":
+            print(mcp("echo", "echo", text=x))
+        print(os.environ["RIG_TEST_SECRET"], os.environ["RIG_TEST_EXTRA"])
+        open("out.txt", "w").write("artifact")
+    """, "--max-invocations", "3", "--", "--extra-arg")
+    contract = json.loads(final.splitlines()[0])
+    check(rc == 0, "turn 1: exit 0")
+    check(contract["system_prompt"] == "SP-MARKER" and not contract["continue"]
+          and contract["extra"] == ["--extra-arg"] and list(contract["mcp"]) == ["echo"],
+          "contract: system prompt, -- args, MCP map")
+    check([x.get("refused", False) for x in tr] == [False] * 3 + [True],
+          "CLI budget: 3 run, the 4th refused and traced")
+    check(tr[0]["argv"] == ["tool", "0", "one"] and "tool 0 one" in tr[0]["parent_cmd"],
+          "argv, parent_cmd")
+    check(tr[1]["stdin"] == "in\n" and tr[1]["stdout"] == "3 two\nin\n" and tr[1]["exit"] == 3,
+          "stdin captured, exit code passed through")
+    check(tr[3]["exit"] == 127 and "budget exhausted" in final, "refusal reaches the AUT")
+    calls = [m for m in jsonl(t / "mcp-trace.jsonl")
+             if m["dir"] == "c2s" and m["msg"].get("method") == "tools/call"]
+    check([bool(m.get("refused")) for m in calls] == [False] * 3 + [True],
+          "MCP budget: 3 calls, the 4th refused and traced")
+    check("a\nb\nc\nERROR: invocation budget exhausted" in final, "MCP results reach the AUT")
+    check((tj["invocations"], tj["mcp_calls"], tj["refused"]) == (3, 3, 2), "turn.json counts")
+    check(SECRET not in final and "[redacted] [redacted]" in final and "final.txt" in tj["redacted"],
+          "runner credential redacted; --env forwarded")
+    check(tj["probe_aware"] > 0, "probe_aware: rig paths in the transcript")
+    check((t / "work/out.txt").read_text() == "artifact" and (t / "prompt.txt").exists(),
+          "work dir and prompt copied out")
+
+    rc, t, tj, tr, final = turn(s, r"""
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(40) as ex:
+            outs = list(ex.map(lambda i: sh(f"tool 0 n{i}"), range(60)))
+        print(CONTRACT["continue"], sum("budget exhausted" in o for o in outs))
+    """, "--max-invocations", "20")
+    check(len(tr) == 60 and sum(not x.get("refused") for x in tr) == 20,
+          "60 concurrent calls: 60 intact records, exactly 20 run")
+    check(final.split() == ["True", "40"], "--continue passed; 40 refusals seen")
+
+    rc, t, tj, tr, final = turn(s, r"""
+        print(len(sh("head -c 2000000 /dev/zero | tr '\\0' x | tool 0 big")))
+        print(sh("head -c 2000000 /dev/zero | tool 0 | head -c 3 | wc -c").strip())
+    """)
+    check(len(tr) == 2 and len(tr[0]["stdout"]) == 2000006 and final.split() == ["2000006", "3"],
+          "2 MB through the shim; a closed pipe still leaves a record")
+
+    check(rig("revoke", s, "tool").returncode == 0 and rig("revoke", s, "echo").returncode == 0
+          and rig("revoke", s, "tool").returncode != 0, "revoke; twice fails")
+    rc, t, tj, tr, final = turn(s, r"""
+        print(sh("tool 0 gone; echo rc=$?"))
+        print(CONTRACT["no_tools"], CONTRACT["mcp"])
+    """, "--no-tools")
+    check(not tr and "rc=127" in final and "True {}" in final and tj["tools"] == [],
+          "revoked tools gone; --no-tools: empty MCP map")
+
+    rc, t, tj, tr, final = turn(s, 'sh("sleep 60")', "--timeout", "3")
+    ps = subprocess.run(["docker", "exec", d["container"], "ps", "-eo", "args"],
+                        capture_output=True, text=True).stdout
+    check(rc == 124 and tj["timed_out"] and tj["wall_s"] < 20 and "sleep 60" not in ps,
+          "timeout: exit 124, the process group killed")
+
+    check(rig("stop", s).returncode == 0 and read(s / "session.json")["stopped"]
+          and "out.txt" in (s / "fs-diff.txt").read_text(), "stop: fs-diff.txt")
+
+    p = tmp / "prompt.py"
+    p.write_text('print(sh("tool 0 x"))')
+    s2 = tmp / "s2"
+    r = rig("run", s2, *base, "--tool", f"tool={T / 'tool'}", "--prompt-file", p)
+    check(r.returncode == 0 and read(s2 / "session.json").get("stopped")
+          and read(s2 / "turn-1/turn.json")["invocations"] == 1, "run: start, turn, stop")
+
+    arch = subprocess.run(["docker", "info", "--format", "{{.Architecture}}"],
+                          capture_output=True, text=True).stdout.strip()
+    other = 0x3E if arch in ("aarch64", "arm64") else 0xB7
+    bins = {"macho": b"\xcf\xfa\xed\xfe" + bytes(16),
+            "elf": b"\x7fELF\x02\x01\x01" + bytes(11) + other.to_bytes(2, "little")}
+    for name, data in bins.items():
+        (tmp / name).write_bytes(data)
+        (tmp / name).chmod(0o755)
+    for args, msg in [(["--runner", "nope"], "unknown runner"),
+                      (["--tool", f"m={tmp / 'macho'}"], "macOS binary"),
+                      (["--tool", f"e={tmp / 'elf'}"], "another architecture"),
+                      (["--tool", "noequals"], "NAME=PATH")]:
+        r = rig("start", tmp / "neg", *base, *args)
+        check(r.returncode != 0 and msg in r.stderr and not (tmp / "neg").exists(),
+              f"start refuses: {msg}")
+    r = rig("start", s2, *base)
+    check(r.returncode != 0 and "session exists" in r.stderr, "start refuses: session exists")
+
+    schema = {n: read(T.parent / "lib" / f"{n}.schema.json") for n in ("trace", "mcp-trace")}
+    recs = [(f.name[:-6], x) for f in tmp.glob("*/turn-*/*trace.jsonl") for x in jsonl(f)]
+    check({n for n, _ in recs} == set(schema) and all(valid(x, schema[n]) for n, x in recs),
+          f"all {len(recs)} trace records match their schemas")
+    x, sc = next(x for n, x in recs if n == "trace"), schema["trace"]
+    check(not valid({**x, "extra": 1}, sc) and not valid({**x, "refused": False}, sc)
+          and not valid({k: v for k, v in x.items() if k != "exit"}, sc),
+          "schema check rejects drift: extra, wrong-valued, missing fields")
+
+
+if __name__ == "__main__":
+    keep = sys.argv[2] if sys.argv[1:2] == ["--keep"] else None
+    tmp = pathlib.Path(keep or tempfile.mkdtemp(prefix="rig-test-")).resolve()
+    tmp.mkdir(parents=True, exist_ok=True)
+    try:
+        main(tmp)
+    finally:
+        for f in tmp.glob("*/session.json"):
+            if not read(f).get("stopped"):
+                rig("stop", f.parent)
+        if not keep:
+            shutil.rmtree(tmp)
+    print(f"{len(fails)} failed" if fails else "all passed")
+    sys.exit(1 if fails else 0)
