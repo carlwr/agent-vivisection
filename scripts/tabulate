@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Tabulate JSONL rows — e.g. summarize's, joined with grades — as a markdown
+table; every cell carries its n.
+
+Fields are dotted paths into a row: `labels.arm`, `usage.cache_miss`,
+`cli.mycli.calls`. A row missing a field is left out of that column only.
+
+Groups (default):
+  --rate F    share of rows with F truthy: `62% 18/29 [44–77]` — the
+              bracket: Wilson 95% interval
+  --median F, --mean F    numbers; `(n 27)` where fewer rows than the group
+                          have F
+
+Pivot (--cols F,...): one column per level combination of the fields, plus
+totals; a cell: its row count — e.g. sessions per cell of a matrix — or the
+one --rate, --median or --mean asked for.
+
+Pairs (--pair F=A,B --on KEYS --rate R): rows matched on KEYS, F's level A
+against level B — both, A only, B only, neither; p: two-sided exact sign
+test on the discordant pairs. A key matching several rows of one level is an
+error: KEYS must name a single run per level.
+
+Usage: tabulate ROWS [--by F,...] [--rate F]... [--median F]... [--mean F]...
+       tabulate ROWS --by F,... --cols F,... [--rate F | --median F | --mean F]
+       tabulate ROWS --pair F=A,B --on F,... --rate F [--by F,...]
+       ROWS: a JSONL file, or - for stdin; --json: JSON rows instead
+"""
+import argparse
+import json
+import statistics
+import sys
+from collections import defaultdict
+from math import comb, sqrt
+
+Z95 = 1.96
+
+
+def get(row, path):
+    for part in path.split("."):
+        if not isinstance(row, dict) or part not in row:
+            return None
+        row = row[part]
+    return row
+
+
+def fields(arg):
+    return [f for f in arg.split(",") if f] if arg else []
+
+
+def order(key):
+    """Group keys sorted with numbers as numbers, missing values last."""
+    def one(v):
+        if v is None:
+            return (2, "")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return (0, v)
+        return (1, str(v))
+    return tuple(one(v) for v in key)
+
+
+def wilson(k, n):
+    if not n:
+        return None, None
+    p = k / n
+    d = 1 + Z95 ** 2 / n
+    mid = (p + Z95 ** 2 / (2 * n)) / d
+    half = Z95 * sqrt(p * (1 - p) / n + Z95 ** 2 / (4 * n * n)) / d
+    return max(0.0, mid - half), min(1.0, mid + half)
+
+
+def sign_p(a, b):
+    """Two-sided exact binomial p for discordant counts a vs b."""
+    n = a + b
+    if not n:
+        return None
+    tail = sum(comb(n, i) for i in range(min(a, b) + 1)) / 2 ** n
+    return min(1.0, 2 * tail)
+
+
+def num(x):
+    return f"{x:.4g}" if x is not None else "–"
+
+
+def rate_cell(k, n):
+    if not n:
+        return "–"
+    lo, hi = wilson(k, n)
+    return f"{100 * k / n:.0f}% {k}/{n} [{100 * lo:.0f}–{100 * hi:.0f}]"
+
+
+def groups(rows, by):
+    g = defaultdict(list)
+    for r in rows:
+        g[tuple(get(r, f) for f in by)].append(r)
+    return sorted(g.items(), key=lambda kv: order(kv[0]))
+
+
+def metrics(rs, args):
+    """The rows' --rate / --median / --mean aggregates, by column name."""
+    rec = {}
+    for f in args.rate:
+        vals = [bool(v) for r in rs if (v := get(r, f)) is not None]
+        rec[f"rate:{f}"] = {"k": sum(vals), "n": len(vals)}
+    for stat, fs in (("median", args.median), ("mean", args.mean)):
+        for f in fs:
+            vals = [v for r in rs if isinstance(v := get(r, f), (int, float))
+                    and not isinstance(v, bool)]
+            agg = getattr(statistics, stat)(vals) if vals else None
+            rec[f"{stat}:{f}"] = {"value": agg, "n": len(vals),
+                                  "short": len(vals) < len(rs)}
+    return rec
+
+
+def group_table(rows, args):
+    by = fields(args.by)
+    return by, [dict(zip(by, key), n=len(rs), **metrics(rs, args))
+                for key, rs in groups(rows, by)]
+
+
+def pivot_table(rows, args):
+    by, cols = fields(args.by), fields(args.cols)
+    if len(args.rate) + len(args.median) + len(args.mean) > 1:
+        sys.exit("tabulate: --cols takes at most one --rate, --median, --mean")
+
+    def value(rs):
+        if not rs:
+            return None
+        found = metrics(rs, args)
+        return next(iter(found.values())) if found else len(rs)
+
+    def level(r):
+        return tuple(get(r, f) for f in cols)
+
+    levels = sorted({level(r) for r in rows}, key=order)
+    names = [" / ".join("–" if v is None else str(v) for v in k)
+             for k in levels]
+
+    def line(head, rs):
+        return {**head, **{name: value([r for r in rs if level(r) == k])
+                           for k, name in zip(levels, names)},
+                "total": value(rs)}
+
+    out = [line(dict(zip(by, key)), rs) for key, rs in groups(rows, by)]
+    if by:
+        out.append(line({f: "total" if i == 0 else "" for i, f in
+                         enumerate(by)}, rows))
+    return by, out
+
+
+def pair_table(rows, args):
+    field, _, levels = args.pair.partition("=")
+    a, _, b = levels.partition(",")
+    if not (field and a and b and args.on and len(args.rate) == 1):
+        sys.exit("tabulate: --pair F=A,B wants --on KEYS and one --rate")
+    on, by, rate = fields(args.on), fields(args.by), args.rate[0]
+    matched = defaultdict(dict)
+    for r in rows:
+        level = get(r, field)
+        if str(level) not in (a, b):
+            continue
+        key = tuple(get(r, f) for f in on)
+        if str(level) in matched[key]:
+            sys.exit(f"tabulate: several rows for {dict(zip(on, key))}, "
+                     f"{field}={level}: add fields to --on")
+        matched[key][str(level)] = r
+    pairs = [(p[a], p[b]) for p in matched.values() if len(p) == 2
+             and get(p[a], rate) is not None and get(p[b], rate) is not None]
+    g = defaultdict(list)
+    for ra, rb in pairs:
+        g[tuple(get(ra, f) for f in by)].append((bool(get(ra, rate)),
+                                                 bool(get(rb, rate))))
+    out = []
+    for key in sorted(g, key=order):
+        ps = g[key]
+        a_only = sum(x and not y for x, y in ps)
+        b_only = sum(y and not x for x, y in ps)
+        both = sum(x and y for x, y in ps)
+        out.append(dict(zip(by, key), pairs=len(ps), both=both,
+                        **{f"{a} only": a_only, f"{b} only": b_only},
+                        neither=len(ps) - both - a_only - b_only,
+                        p=sign_p(a_only, b_only)))
+    return by, out
+
+
+def cell(v):
+    if isinstance(v, dict) and "k" in v:
+        return rate_cell(v["k"], v["n"])
+    if isinstance(v, dict):
+        return num(v["value"]) + (f" (n {v['n']})" if v["short"] else "")
+    if isinstance(v, float):
+        return f"{v:.3g}"
+    return "–" if v is None else str(v)
+
+
+def markdown(recs):
+    if not recs:
+        return "(no rows)"
+    head = list(recs[0])
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    lines += ["| " + " | ".join(cell(r[h]) for h in head) + " |"
+              for r in recs]
+    return "\n".join(lines)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                epilog="Cell formats: this script's header.")
+    p.add_argument("rows")
+    p.add_argument("--by", metavar="F,...")
+    p.add_argument("--rate", action="append", default=[], metavar="F")
+    p.add_argument("--median", action="append", default=[], metavar="F")
+    p.add_argument("--mean", action="append", default=[], metavar="F")
+    p.add_argument("--cols", metavar="F,...")
+    p.add_argument("--pair", metavar="F=A,B")
+    p.add_argument("--on", metavar="F,...")
+    p.add_argument("--json", action="store_true")
+    args = p.parse_args()
+    src = sys.stdin if args.rows == "-" else open(args.rows)
+    rows = [json.loads(line) for line in src if line.strip()]
+    table = pair_table if args.pair else pivot_table if args.cols \
+        else group_table
+    _, recs = table(rows, args)
+    if args.json:
+        for rec in recs:
+            print(json.dumps(rec, ensure_ascii=False))
+    else:
+        print(markdown(recs))
+
+
+if __name__ == "__main__":
+    main()

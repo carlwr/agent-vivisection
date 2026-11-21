@@ -1,20 +1,38 @@
 #!/usr/bin/env python3
 """Summarize rig sessions as JSONL, one record per turn: the session's runner,
-model and image; turn.json; usage.json plus cache_miss; and from the traces
-(refused calls left out):
+model, image and labels; turn.json; usage.json plus cache_miss; faults; and
+from the traces (refused calls left out):
 
-  subcommands    {first non-flag arg: count}
-  help_calls     calls with --help / -h, or a `help` subcommand
-  errors         [{argv, stderr: its head}] of nonzero exits
-  post_help      argv after the first help call, help calls dropped
-  post_help_sub  {sub: argv of sub after its first help call}
+  cli            {CLI name (argv[0]): its calls' signals}, each
+    calls          count
+    output_chars   stdout + stderr, all calls: what the CLI emitted — an
+                   AUT piping it (`| head`) reads less
+    subcommands    {first non-flag arg: count}
+    help_calls     calls with --help / -h, or a `help` subcommand
+    errors         [{argv, stderr: its head}] of nonzero exits
+    post_help      argv after the first help call, help calls dropped
+    post_help_sub  {sub: argv of sub after its first help call}
   mcp_tools      {tool: count}
+  mcp_output_chars  text content of the tool results
+
+faults: signs the turn did not run as meant (TurnDir.faults in
+rig/lib/session.py); [] for a clean turn.
+
+priced_usd, with --prices FILE: the turn's tokens at the file's prices, for
+one cost basis across runners (usage.cost_usd: the runner's own report,
+where it has one). FILE: {model: {input, cache_read, cache_write, output}},
+USD per 1M tokens; a model as given to `rig start`, else as usage.json
+reports it; null: not listed.
+
+--sessions: one record per session instead — identity and labels; turns;
+exits; faults, all turns'; the rest merged over turns: numbers added, lists
+joined, dicts merged key by key, true if any turn's is.
 
 Post-help calls are informed attempts: the primary signal for what an AUT
 tries given the docs. Pre-help calls are guesses; an AUT that never asks for
 help leaves little post-help signal.
 
-Usage: summarize SESSION_DIR... > turns.jsonl
+Usage: summarize [--prices FILE] [--sessions] SESSION_DIR... > out.jsonl
 """
 import json
 import sys
@@ -28,7 +46,9 @@ import tracelog
 from session import SessionDir, read_json
 
 HELP_FLAGS = ("--help", "-h")
-IDENTITY = ("runner", "model", "image_id", "runner_version", "variant")
+IDENTITY = ("runner", "model", "image_id", "runner_version", "variant",
+            "labels")
+PRICED = ("input", "cache_read", "cache_write", "output")
 
 
 @dataclass
@@ -79,40 +99,138 @@ def tool_name(record):
     return (record["msg"].get("params") or {}).get("name")
 
 
-def summary(sdir, session, td):
-    stats, usage = read_json(td.stats, {}), read_json(td.usage, {})
-    if usage.get("input_tokens") is not None:
-        writes = usage.get("cache_write_tokens") or 0
-        usage["cache_miss"] = usage["input_tokens"] + writes
-    calls = sorted((Call(r["ts"], r["argv"], r["exit"], r["stderr"])
-                    for r in tracelog.ran(tracelog.read(td.trace))),
-                   key=lambda c: c.ts)
+def cli_signals(calls, chars):
+    """One CLI's calls, in time order, as its `cli` entry."""
     helps = {c.help for c in calls if c.help is not None}
-    mcp = tracelog.ran(tracelog.tool_calls(tracelog.read(td.mcp_trace)))
     return {
-        "session": str(sdir.path), "turn": stats.get("turn"),
-        **{k: session.get(k) for k in IDENTITY},
-        **{k: v for k, v in stats.items() if k != "turn"},
-        "usage": usage,
+        "calls": len(calls),
+        "output_chars": chars,
         "subcommands": dict(Counter(c.sub or "(none)" for c in calls)),
         "help_calls": sum(c.help is not None for c in calls),
         "errors": [{"argv": c.argv, "stderr": c.stderr[:200]}
                    for c in calls if c.exit],
         "post_help": informed(calls),
         "post_help_sub": {s: informed(calls, s) for s in sorted(helps - {""})},
-        "mcp_tools": dict(Counter(tool_name(r) for r in mcp)),
     }
 
 
-def main(dirs):
-    if not dirs:
+def by_cli(records):
+    """The trace's records that ran, as {CLI name: its `cli` entry}."""
+    calls, chars = {}, Counter()
+    for r in sorted(tracelog.ran(records), key=lambda r: r["ts"]):
+        name = r["argv"][0]
+        calls.setdefault(name, []).append(
+            Call(r["ts"], r["argv"], r["exit"], r["stderr"]))
+        chars[name] += len(r["stdout"]) + len(r["stderr"])
+    return {name: cli_signals(cs, chars[name]) for name, cs in calls.items()}
+
+
+def result_chars(records, calls):
+    """Text content of the results answering these tools/call requests."""
+    ids = {r["msg"].get("id") for r in calls}
+    total = 0
+    for r in records:
+        msg = r.get("msg")
+        if r.get("dir") == tracelog.S2C and isinstance(msg, dict) \
+                and msg.get("id") in ids:
+            content = (msg.get("result") or {}).get("content") or []
+            total += sum(len(c.get("text") or "") for c in content
+                         if isinstance(c, dict))
+    return total
+
+
+def priced(prices, models, usage):
+    """USD at the first listed model's prices; None if none is listed."""
+    rate = next((prices[m] for m in models if m in prices), None)
+    if rate is None:
+        return None
+    tokens = [usage.get(f"{k}_tokens") or 0 for k in PRICED]
+    return sum(n * rate[k] for n, k in zip(tokens, PRICED)) / 1e6
+
+
+def summary(sdir, session, td, prices):
+    stats, usage = read_json(td.stats, {}), read_json(td.usage, {})
+    if usage.get("input_tokens") is not None:
+        writes = usage.get("cache_write_tokens") or 0
+        usage["cache_miss"] = usage["input_tokens"] + writes
+    mcp_records = tracelog.read(td.mcp_trace)
+    mcp = tracelog.ran(tracelog.tool_calls(mcp_records))
+    return {
+        "session": str(sdir.path), "turn": stats.get("turn"),
+        **{k: session.get(k) for k in IDENTITY},
+        **{k: v for k, v in stats.items() if k != "turn"},
+        "usage": usage,
+        "faults": td.faults(),
+        "priced_usd": priced(prices, (session.get("model"), usage.get("model")),
+                             usage) if prices else None,
+        "cli": by_cli(tracelog.read(td.trace)),
+        "mcp_tools": dict(Counter(tool_name(r) for r in mcp)),
+        "mcp_output_chars": result_chars(mcp_records, mcp),
+    }
+
+
+def merged(a, b):
+    """Two turns' values as one: numbers added, lists joined, dicts merged
+    key by key, booleans or'ed; unequal strings: None."""
+    if a is None or b is None:
+        return b if a is None else a
+    if isinstance(a, dict) and isinstance(b, dict):
+        return {k: merged(a.get(k), b.get(k)) for k in {**a, **b}}
+    if isinstance(a, bool) or isinstance(b, bool):
+        return bool(a or b)
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a + b
+    if isinstance(a, list) and isinstance(b, list):
+        return a + b
+    return a if a == b else None
+
+
+def per_session(turns):
+    """A session's turn records as one."""
+    head = ("session", *IDENTITY)
+    rec = {k: turns[0][k] for k in head}
+    rec.update(turns=len(turns), exits=[t.get("exit") for t in turns],
+               faults=sorted({f for t in turns for f in t["faults"]}))
+    rest = {}
+    for t in turns:
+        body = {k: v for k, v in t.items()
+                if k not in (*head, *rec, "turn", "exit", "tools")}
+        rest = merged(rest, body)
+    if rest.get("wall_s") is not None:
+        rest["wall_s"] = round(rest["wall_s"], 1)
+    return {**rec, **rest}
+
+
+def load_prices(path):
+    prices = read_json(Path(path))
+    if not isinstance(prices, dict):
+        sys.exit(f"summarize: --prices wants a JSON object file: {path}")
+    bad = [m for m, rate in prices.items()
+           if not (isinstance(rate, dict) and set(PRICED) <= set(rate))]
+    if bad:
+        sys.exit(f"summarize: {path}: each model wants {', '.join(PRICED)}: "
+                 + ", ".join(bad))
+    return prices
+
+
+def main(argv):
+    prices, sessions = None, False
+    while argv[:1] in (["--prices"], ["--sessions"]):
+        if argv[0] == "--sessions":
+            sessions, argv = True, argv[1:]
+        elif len(argv) > 1:
+            prices, argv = load_prices(argv[1]), argv[2:]
+        else:
+            break
+    if not argv or argv[0].startswith("-"):
         sys.exit(__doc__.rsplit("\n\n", 1)[1].strip())  # its Usage line
-    for sdir in map(SessionDir, map(Path, dirs)):
+    for sdir in map(SessionDir, map(Path, argv)):
         if not sdir.exists():
             sys.exit(f"summarize: not a rig session: {sdir.path}")
         session = read_json(sdir.record)
-        for td in sdir.turns():
-            print(json.dumps(summary(sdir, session, td), ensure_ascii=False))
+        turns = [summary(sdir, session, td, prices) for td in sdir.turns()]
+        for rec in [per_session(turns)] if sessions and turns else turns:
+            print(json.dumps(rec, ensure_ascii=False))
 
 
 if __name__ == "__main__":
