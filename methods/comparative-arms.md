@@ -81,6 +81,18 @@ Per (model, item), aggregating reps:
 
 Under a knowledge ceiling most cells are K; bucket-B carries "tool helped equally on correctness; costs differ". Under high within-rep variance, per-rep buckets may differ from the aggregate — report both when it matters.
 
+## Completion as the primary outcome
+
+An eval of interfaces — which loadout gets the item done — inverts the task mode's "completion secondary":
+
+- grade by execution: the answer in a delimited block, run against per-item tests in a no-network container holding the domain's interpreter; compare outputs, not answer strings
+- several tests per item: a hard-coded answer fails the second
+- select items by the pooled knowledge-arm rate, before any tool arm runs them
+  - its wrong answers: one recurring answer marks a misconception, scattered answers ignorance — report which; a tool may fix the two unequally
+- an environment arm with no prompt hint (resource installed, never mentioned) separates "available" from "used": at a low use_rate it measures the knowledge arm
+- a hit cap, a round cap, a missing final: failures of the arm, reported apart
+- paired comparisons on (AUT config, item, replicate): `scripts/tabulate --pair`
+
 ## Round-budget exhaustion as a failure mode
 
 A reference with verbose output (man-page dumps, large JSON) can drain the AUT's round budget before it answers — a real failure mode of that arm, not a runner bug. Signs:

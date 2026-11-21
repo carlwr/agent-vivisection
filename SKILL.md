@@ -120,7 +120,7 @@ _task_:
 
 - signal is *what they tried* — failed attempts, retries, dead-ends
 - a fumble-but-finished completion is more informative than a clean one
-- completion itself is secondary
+- completion itself is secondary — an eval of interfaces inverts this (`methods/comparative-arms.md`)
 - *post-help* attempts are the strongest signal (`scripts/summarize`)
 
 _exam_:
@@ -295,6 +295,7 @@ Numbers:
 
 - every rate, share or median with its n — `k/n` in the table, or a click away (a details view): "20%" may be 1/5 or 100/500
 - an interval or a test beside each claimed difference (`scripts/tabulate`)
+  - comparing variants (arms, an A/B'd change): consider a paired-comparisons table, p per pair (`--pair`)
 - design changes between batches
 
 ## Proposing CLI changes
