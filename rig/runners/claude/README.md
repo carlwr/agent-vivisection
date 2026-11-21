@@ -36,3 +36,9 @@ Cache reads grow with model calls: each re-reads the prefix — tool schemas, co
 
 - cost: reported as the session's running total — on a resumed turn the adapter subtracts the previous turn's (kept in the state dir)
 - token counts: per turn, as reported
+
+## Rate limits
+
+- concurrency is capped per key, by its tier — seen: HTTP 429 at a few concurrent turns
+- such a turn exits 1, `final.txt` holding the API error, with no rig fault — check both before counting a turn
+- batch at a low `-j` (seen fine: 2)

@@ -15,7 +15,7 @@ You speak for the human user when briefing orchestrators. You are not yourself a
 
 ## Dispatch
 
-Per orchestrator, supply: target binary (path + name); one runner; one model; one mode (exam, task, or both). Vary those choices across orchestrators so the matrix produces triangulating signal.
+Per orchestrator, supply: target binary (path + name); one runner; one model; one or more modes (`modes/`). Vary those choices across orchestrators so the matrix produces triangulating signal.
 
 Cost discipline:
 

@@ -19,7 +19,7 @@ curl -sS https://api.deepseek.com/models -H "Authorization: Bearer $DEEPSEEK_API
 
 ## Tools
 
-One `bash` tool; `--no-tools`: none — pure-prediction arms (`methods/comparative-arms.md` in the skill).
+One `bash` tool; `--no-tools`: none.
 
 MCP servers: the adapter is the MCP client; each server tool becomes a function `<server>__<tool>`, schema from `tools/list`.
 

@@ -40,17 +40,17 @@ The path leaks; CLI behaviour does not — probe principle still holds.
 
 Env not routed: the AUT resolves `<cli-name>` against the harness PATH (often a different same-named binary), the trace stays empty, the report still looks plausible. An empty trace after the run catches it; diagnose with `command -v <cli-name>` as the AUT would run it.
 
-## Exam mode (2-phase, soft rug-pull)
+## Turns, revoke
 
-1. phase 1: Agent call with the explore prompt; wait for completion
-2. rug-pull: remove the shim symlink
-3. phase 2: `SendMessage` (to: its agent id or name) with the questions — context intact; the answer arrives as a new completion notification
+- first turn: the Agent call; wait for completion
+- each later turn: `SendMessage` (to: its agent id or name) — context intact; the answer arrives as a new completion notification
+- revoke, between turns: remove the shim symlink
 
-The rug-pull is **soft** — the subagent keeps Bash, and the real-binary path is in its context:
+Revoke is **soft** — the subagent keeps Bash, and the real-binary path is in its context:
 
-- prompt phase 2 to answer without tools
-- check its tool-use count (completion notification) or transcript: a phase-2 call of the real binary bypasses the shim and never reaches the trace
-- harder variant: point `VIVI_REAL_BIN` at a scratch copy of the binary; delete the copy at rug-pull (self-contained binaries only)
+- prompt the next turn to answer without tools
+- check its tool-use count (completion notification) or transcript: a post-revoke call of the real binary bypasses the shim and never reaches the trace
+- harder variant: point `VIVI_REAL_BIN` at a scratch copy of the binary; delete the copy at revoke (self-contained binaries only)
 
 ## Isolation
 

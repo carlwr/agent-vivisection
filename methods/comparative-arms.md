@@ -1,12 +1,14 @@
 # Comparative arms
 
-Cross-cut for comparing the target CLI against an established alternative and a knowledge-only baseline on identical items. Orthogonal to the modes in SKILL.md — arms specify the tool surface; modes specify what the AUT is probed for.
+Compare the target CLI against an established alternative and a knowledge-only baseline on identical items. Arms set the tool surface; the mode, what the AUT is probed for.
 
 ## When to use
 
 - target CLI exists alongside an established alternative (a dedicated docs CLI vs `man`; a project CLI vs upstream; a new tool vs the built-in)
 - need to separate "tool helped" from "model already knew"
 - want comparative token-efficiency or completion-rate numbers
+
+Items must be answerable through every arm: domain items (`SKILL.md` §"Design"), not question sets — those ask about one interface's surface.
 
 ## The arms
 
@@ -40,6 +42,7 @@ Calibrate in the pilot: 10–15 candidate items across difficulty, 1–2 reps ea
 1. **harder items** — by shape, composition or a plausible wrong prior (`SKILL.md` §"Design"); obscure ones risk artificiality
 2. **use weaker models** — smaller / older / non-coding-focused models have weaker priors
 3. **pivot to token-efficiency** — even when knowledge passes, tool arms reveal per-arm cost
+4. **code-reading items** — "what exactly does this snippet print?", the interpreter removed from the image, lines graded against its real output; seen mid-range where synthesis items hit the ceiling
 
 Option 3 is the practical default: run the full matrix, report bucket-K with a token-cost panel, use_rate as a separate signal.
 
@@ -64,7 +67,7 @@ Report:
 
 Distinct from "did the tool help": did the AUT use it?
 
-- **use_rate** — % of arm-X runs with ≥1 tool invocation (`invocations` / `mcp_calls`)
+- **use_rate** (`SKILL.md` §"Vocabulary") — per arm
 - **conditional cost** — `cache_miss` median across runs that did invoke
 
 Stronger-prior models often skip an unfamiliar tool — `use_rate=45%` on the target arm vs `73%` on the alternative is a finding in itself (weaker discoverability / credibility). The headline ratio depends on use_rate; report both.
@@ -83,7 +86,7 @@ Under a knowledge ceiling most cells are K; bucket-B carries "tool helped equall
 
 ## Completion as the primary outcome
 
-An eval of interfaces — which loadout gets the item done — inverts the task mode's "completion secondary":
+An eval of interfaces — which loadout gets the item done — ranks completion first, whatever a mode's own reading:
 
 - grade by execution: the answer in a delimited block, run against per-item tests in a no-network container holding the domain's interpreter; compare outputs, not answer strings
 - several tests per item: a hard-coded answer fails the second

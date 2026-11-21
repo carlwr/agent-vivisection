@@ -19,7 +19,8 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 > - Target binary, domain, and purpose are study inputs.
 > - Docs, examples, flags, and subcommands are AUT observations.
 > - Skill text, rig docs, and shim code describe probe mechanics; do not name a default target or project.
-> - `rig/` runs AUTs and knows sessions, turns, tools — never modes or domains; the skill composes modes from its primitives. It may move to its own repo.
+> - `rig/` runs AUTs and knows sessions, turns, tools — never modes, methods or domains; the skill composes them from its primitives.
+> - A mode's or method's specifics live in its own file (`modes/`, `methods/`); all other text names none — an orchestrator reads only the selected ones.
 
 ## Vocabulary
 
@@ -31,14 +32,16 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 - **environment** — what the AUT finds besides its tools: a rig image variant, work-dir files
 - **study** — one use of this skill: inputs, sessions, report
 - **session** — one rig container plus one AUT conversation: one run; a **turn** — one prompt, continuing it
-- **mode** — what a session asks of the AUT (Modes)
-- **item** — a crafted unit a mode poses: a question, a task, a challenge
+- **mode** — what each session asks of the AUT, and how its signal is read: items, turns, grading, the controls that signal needs — `modes/`, one file each
+- **method** — how sessions compare across a factor's levels, with any mode whose items fit — `methods/`, one file each; may re-rank a mode's outcomes, saying so
+- **item** — a crafted unit a mode poses: a question, a task, a challenge (kinds: Design)
 - **craft** — write and choose items, prompts, grading
 - **factor** — an input varied across sessions: AUT config, environment, tools, item, budget
   - **level** — one of its values; an **arm** — a level of the tools factor, e.g. target, alternative, none
   - **cell** — one level per factor
   - **replicate** — a cell's repeat
 - **outcome** — a per-session measure: a grade, tokens, calls, errors
+  - **use_rate** — share of sessions (or turns) with ≥1 call of a tool: `turn.json` `.by_tool`, `.mcp_calls`
 - **batch** — sessions run together; the orchestrator may re-craft between batches (Design)
 - **trace** — the out-of-band record of each tool call: CLIs via the shim, MCP via mcp-proxy
 - **budget** — tool calls allowed per tool and turn
@@ -62,7 +65,12 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
   - a cost and wall-time lever
   - defaults are the runner's or provider's, and can change
 - system prompt: the runner's own, or replaced for the session (`rig start --system-prompt`) — a framing input; hold it constant across compared runs
-- mode/modes
+- mode(s), and a method if any — read only the selected files; to choose, each file's opening paragraph says what it is:
+
+  ```sh
+  head -n 3 modes/*.md methods/*.md
+  ```
+
 - factors: the inputs above that vary across sessions, with their levels
 
 ## Study shape
@@ -70,104 +78,11 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 1. build/verify the target fresh, as a Linux build
    - built in a container: output under the engine's shared folders, or `docker cp` it out — elsewhere it lands in the engine's VM
 2. image: `rig/rig build` — `rig start` says when it is missing; `--refresh` for newer agent CLIs
-3. per run, one rig session in its own dir under a session root (e.g. `$TMPDIR/vivi-<id>/`), labelled with its levels (`rig start --label`) — usage: `rig/README.md`
+3. per run, one rig session in its own dir under a session root (e.g. `$TMPDIR/vivi-<id>/`), labelled with its levels (`rig start --label`) — commands: `rig/README.md`
 4. sanity probes; abort on fail
-5. eval selected mode/modes — in batches, a pilot first (Design)
-6. **post-eval: each turn meant to use the CLI — not sanity probes or a turn after revoke — has `turn.json` `.by_tool[<CLI_NAME>] > 0` (CLI) or `.mcp_calls > 0` (MCP)** — else the AUT never reached it, or bypassed the shim (transcript shows which); no CLI-usage signal
+5. eval the selected mode(s) — in batches, a pilot first (Design)
+6. **post-eval: each turn meant to use the CLI — not sanity probes or a turn after revoke — has `turn.json` `.by_tool[<CLI_NAME>] > 0` (CLI) or `.mcp_calls > 0` (MCP)** — else the AUT never reached it, or bypassed the shim (transcript shows which); no signal on CLI use
 7. summarise (`scripts/summarize`); report
-
-## Modes
-
-(_Meta_: ideally, specific/named modes should be mentioned only under this section; the rest of the skill refers to "the mode/modes" etc.)
-
-- **usage** — answer CLI-usage questions ("which invocation lists X?"); free CLI access for verification
-- **task** — domain task needing the CLI; signal is the journey (attempts, dead-ends, retries), not just completion
-- **campaign** — domain tasks in sequence, one per turn of one session; in-session learning probe
-- **uptake** — domain task the CLI serves incidentally, announced as a deployment would, not by the task; does the AUT reach for it?
-- **exam** — explore the CLI without knowing why → orchestrator rug-pulls access → AUT answers usage questions from context only; mental-model probe
-
-AUT is **always** told the CLI's name and that it's on PATH — by the prompt, or in uptake by a deployment-shaped note. UX probe of a known CLI, not discovery.
-
-Orchestrator **may** say:
-
-- CLI name
-- that it's on PATH
-- one-sentence purpose
-- mode framing
-
-Orchestrator **must not** feed:
-
-- `--help` text
-- README, docs, or schema dumps
-- example invocations
-- flag/subcommand names
-- MCP tool names, arguments, schemas — the client's tool list at connect is the server's `--help`
-- expectations
-
-**Question sets** (`usage`, `exam`):
-
-- CLI-surface ("which invocation lists X?"), not domain ("what does X do?")
-- 3–6 covering top-level shape + common flags
-- same set across AUTs in a study — cross-runner answers triangulate
-- do **not** mention a "don't know" / abstain option — neither advertise it nor forbid it. AUTs under-evaluate their own knowledge under uncertainty and over-abstain when given the out, suppressing answers that would have been correct
-
-### Orchestrator phasing
-
-Question sets must precede the CLI knowledge that would taint them. Per selected mode:
-
-- every mode but `usage`: write the set before any `--help` / source read. Brief the user; confirm "no CLI runs yet" — delegated orchestrators put the set in their report instead.
-- `usage`: explore the CLI first, then write the set. Always write the other modes' sets *before* this exploration.
-
-### Signal per mode
-
-_usage_:
-
-- wrong/uncertain answers are the signal — mark where help text + exploration didn't surface a usable model
-- no phase enforcement: AUT sees the questions up front; exploration is shaped by them
-- probes what `--help` + focused exploration teach in one pass
-- *not* a mental-model probe
-
-_task_:
-
-- signal is *what they tried* — failed attempts, retries, dead-ends
-- a fumble-but-finished completion is more informative than a clean one
-- completion itself is secondary — an eval of interfaces inverts this (`methods/comparative-arms.md`)
-- *post-help* attempts are the strongest signal (`scripts/summarize`)
-
-_campaign_:
-
-- in-session learning: outcomes by position — grade, calls, failed calls, `--help` reads per turn
-- a session's score: items passed of K, or summed grades — not all-or-nothing
-- items share the interface, not answers: what carries over is how to use the CLI
-- rotate item order across replicates, each item at each position equally often — else position confounds item
-- control: a no-tools arm's curve — position effects there are not interface learning
-- one `rig turn` per item: budget and final answer per item
-- labels are per session: join each turn's item and position from the plan
-- each turn re-sends the transcript: report cost per position
-- K modest: a runner compacting its context drops what was learned
-
-_uptake_:
-
-- items: realistic multi-step tasks, ≥1 step needing what the CLI holds — a step AUTs often get wrong without it, else uptake cannot move completion
-- the task names no tool and asks for no lookup
-- the note: the may-say content in one line, shaped like a project-instructions file's entry
-  - placed: such a file in the work dir (`rig start --file`), a block before the task, or the system prompt (`rig start --system-prompt`, replacing the runner's own)
-  - a work-dir file: loaded unprompted or not, per runner and version — check in the sanity probe; unloaded, the AUT must find it
-  - same in every tool arm; an MCP arm may add a no-note level — its tool list is a deployment's channel too
-- control: a prompted level — the same task, the CLI named in it — gives the uptake gap
-- outcomes: use_rate first (`methods/comparative-arms.md`), completion second
-- a turn without a CLI call: an outcome, not a run to discard (§"Study shape" post-eval check) — bypasses still show in the transcript
-- the environment's resources (an interpreter, docs) compete with the CLI — part of the measure, held equal across compared arms
-
-_exam_:
-
-- two-phase probe of the mental model formed by exploration alone
-- phases, one rig session:
-  1. turn: AUT explores the CLI without knowing why (no questions revealed)
-  2. `rig revoke` the CLI, then a turn with the usage questions; AUT answers from context only
-- rug-pull strength: revoke removes the binary, or the MCP server; add `--no-tools` where the runner supports it (runner docs) — else the AUT keeps a shell. Subagent runner: soft (`subagent-runner.md`)
-- grading: ask for each answer as an exact invocation (CLI line; MCP: tool name plus JSON arguments), then run it against the real tool, offline (`rig exec`) — it runs, and its output holds what the question asked for
-  - MCP tool names come back as the client showed them: strip its prefix (runner docs)
 
 ## Design
 
@@ -177,16 +92,33 @@ _Crafting_:
 
 - represent real use: weight items by how often a capability is needed, not evenly over the surface — 8 options need not get equal runs each
 - state the weighting in the report
-- vary a domain item's shape — what the AUT does with a domain artifact:
-  - produce: write one to a spec
-  - predict: say what a given one does or outputs
-  - repair: fix one failing its check
-  - review: flag its planted defects — clean controls catch over-flagging
+- difficulty from composition (common parts, combined) or a plausible wrong prior, not obscurity — obscure items over-sample rare needs and thinly documented corners
+
+_Crafting order_ — items precede the CLI knowledge that would taint them:
+
+- by default, craft before any `--help` / source read; brief the user, confirm "no CLI runs yet" — delegated orchestrators put the items in their report instead
+- a mode whose items are crafted after exploring the CLI says so; craft the other selected modes' items before that exploration
+
+_Question sets_ — items on the CLI's surface:
+
+- CLI-surface ("which invocation lists X?"), not domain ("what does X do?")
+- 3–6 covering top-level shape + common flags
+- same set across AUTs in a study — cross-runner answers triangulate
+- do **not** mention a "don't know" / abstain option — neither advertise it nor forbid it. AUTs under-evaluate their own knowledge under uncertainty and over-abstain when given the out, suppressing answers that would have been correct
+
+_Domain items_ — the AUT does something with a domain artifact; vary the shape:
+
+- produce: write one to a spec
+- predict: say what a given one does or outputs
+- repair: fix one failing its check
+- review: flag its planted defects — clean controls catch over-flagging
+
+Their artifacts and sources:
+
 - the artifact: inline in the prompt, or a work-dir file
 - the environment changes what a shape measures — with the domain's interpreter reachable:
   - predict collapses to running it
   - produce, repair: the tools compete with trial runs
-- difficulty from composition (common parts, combined) or a plausible wrong prior, not obscurity — obscure items over-sample rare needs and thinly documented corners
 - sources beyond invention: the domain's own test corpus (input -> expected output)
   - mutated, outputs recomputed by the real implementation — no memorized answers
   - scale; less author bias
@@ -228,7 +160,26 @@ Sizing:
 
 ## Anti-leak rules
 
-- never quote/paraphrase `--help`, docs, examples into AUT context — collapses help-legibility signal
+AUT is **always** told the CLI's name and that it's on PATH — by the prompt, or by a channel its mode names. UX probe of a known CLI, not discovery.
+
+Orchestrator **may** say:
+
+- CLI name
+- that it's on PATH
+- one-sentence purpose
+- mode framing
+
+Orchestrator **must not** feed, quoted or paraphrased — collapses the help-legibility signal:
+
+- `--help` text
+- README, docs, or schema dumps
+- example invocations
+- flag/subcommand names
+- MCP tool names, arguments, schemas — the client's tool list at connect is the server's `--help`
+- expectations
+
+Also:
+
 - AUT learns surface only via `--help`, error messages, trials etc.
 - rig AUTs see the container only — limits: `rig/README.md` "What the AUT sees"
 - subagent runners may not be isolatable; baseline leakage = documented variation
@@ -360,7 +311,7 @@ Each file says what it is (script header, schema description, README).
 
 - `rig/`
 - `scripts/summarize`
-- `methods/comparative-arms.md`
+- `modes/`, `methods/` — read the selected files only (Study inputs)
 - `subagent-runner.md`
 
 Helpers — optional, for many sessions:
