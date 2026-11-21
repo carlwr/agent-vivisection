@@ -9,6 +9,7 @@ Knows sessions, turns, tools, runners. Knows nothing of what a session is for.
 - a docker engine reachable via `docker` — any engine; on macOS e.g. colima (a Linux VM running Docker; the `docker` CLI talks to it)
 - Python 3.11+ on the host — the image brings its own; macOS's bundled python3 may be older
 - tools under test: Linux executables for the engine's architecture — `rig start` rejects others
+- engine memory for parallel sessions: an agent CLI can grow past 1 GB (opencode) — past the engine's memory its OOM killer SIGKILLs agents: turn exit 137, the engine's kernel log names the process
 
 ## Usage
 
@@ -30,13 +31,25 @@ rig stop   "$s"
 
 # an MCP server instead of (or beside) a CLI
 rig start  "$s" --runner claude --model haiku --mcp myserver=/path/to/linux/myserver
+
+# a command the image provides, traced in place; a plain setting; labels
+rig start  "$s" --runner claude --model haiku --variant man --tool man --env LANG=C.UTF-8 \
+  --label arm=cli --label rep=2
+
+# no agent: a command where the AUT would run, offline — e.g. replaying an answer
+rig exec --tool mycli=/path/to/linux/mycli -- mycli list --all
+rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"id": "x"}'
 ```
 
 - each turn continues the session's conversation
 - a call past `--max-invocations` fails visibly to the AUT, traced with `refused: true`
 - `--system-prompt`: what each runner still adds — its README
 - `-- ARGS` after turn options reach the runner's CLI, for that turn only (per-runner docs)
-- credentials are read per turn: prefix each call, or export within one shell block
+- `--env NAME`: a credential — read per turn (prefix each call, or export within one shell block), its value redacted from copied-out files
+- `--env NAME=VALUE`: a plain setting — in the container's env, recorded in `session.json`, never redacted
+- `--label KEY=VALUE`: the caller's, e.g. a matrix cell's factors — in `session.json`, never in the container
+- `rig exec`: a throwaway container — no network, no trace, stdin and exit status passed through
+  - `mcp-call`: its MCP client (`lib/mcp-call`)
 - `rig gc` removes containers left by crashed callers
 
 ## Session dir
@@ -52,6 +65,7 @@ rig start  "$s" --runner claude --model haiku --mcp myserver=/path/to/linux/myse
 - a fresh `HOME` per session: no config, memory or history crosses sessions
 - the network — open: agent CLIs need their APIs
 - the trace mechanics, if it looks: a tool's PATH entry is a wrapper naming the shim and the real binary; running that binary directly bypasses the trace (check transcripts)
+  - an image command traced in place keeps its own path: called by it, the wrapper is bypassed
 - MCP servers through its agent CLI only — launched via `lib/mcp-proxy`, binaries off PATH
 - its runner's credentials — the agent CLI runs as the AUT's user
   - the rig redacts their values from copied-out files; `turn.json` lists hits

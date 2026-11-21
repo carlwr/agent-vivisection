@@ -69,10 +69,10 @@ def check(ok, what):
         print(f"     last rig stderr: {last_stderr.strip()}")
 
 
-def rig(*args):
+def rig(*args, input=None):
     global last_stderr
     env = {**os.environ, "RIG_TEST_SECRET": SECRET, "RIG_TEST_EXTRA": EXTRA}
-    p = subprocess.run([str(T.parent / "rig"), *map(str, args)],
+    p = subprocess.run([str(T.parent / "rig"), *map(str, args)], input=input,
                        capture_output=True, text=True, env=env)
     last_stderr = p.stderr
     return p
@@ -110,14 +110,16 @@ def main(tmp):
     tool = f"tool={T / 'tool'}"
     r = rig("start", s.path, *base, "--tool", tool,
             "--mcp", f"echo={T / 'mcp-server'}",
-            "--env", "RIG_TEST_EXTRA", "--system-prompt", sp)
+            "--env", "RIG_TEST_EXTRA", "--system-prompt", sp,
+            "--label", "arm=a", "--label", "rep=1")
     check(r.returncode == 0, "start")
     if r.returncode:
         return
     session = Session.load(s)
     check(session.runner_version == "self-test"
-          and session.runner_env == ["RIG_TEST_SECRET"],
-          "start: runner --info recorded")
+          and session.runner_env == ["RIG_TEST_SECRET"]
+          and session.labels == {"arm": "a", "rep": "1"},
+          "start: runner --info, labels recorded")
 
     t = turn(s, r"""
         print(json.dumps(CONTRACT))
@@ -152,7 +154,8 @@ def main(tmp):
     check("a\nb\nc\nERROR: invocation budget exhausted" in t.final,
           "MCP results reach the AUT")
     counts = [t.stats[k] for k in ("invocations", "mcp_calls", "refused")]
-    check(counts == [3, 3, 2], "turn.json counts")
+    check(counts == [3, 3, 2] and t.stats["by_tool"] == {"tool": 3},
+          "turn.json counts")
     check(SECRET not in t.final and "[redacted] [redacted]" in t.final
           and "final.txt" in t.stats["redacted"],
           "runner credential redacted; --env forwarded")
@@ -160,6 +163,7 @@ def main(tmp):
           "probe_aware: rig paths in the transcript")
     check((t.dir.work / "out.txt").read_text() == "artifact"
           and t.dir.prompt.exists(), "work dir and prompt copied out")
+    check(t.dir.faults() == [], "faults: none for a clean turn")
 
     t = turn(s, r"""
         from concurrent.futures import ThreadPoolExecutor
@@ -197,8 +201,8 @@ def main(tmp):
     ps = subprocess.run(["docker", "exec", session.container, "ps", "-eo",
                          "args"], capture_output=True, text=True).stdout
     check(t.rc == 124 and t.stats["timed_out"] and t.stats["wall_s"] < 20
-          and "sleep 60" not in ps,
-          "timeout: exit 124, the process group killed")
+          and "sleep 60" not in ps and "no_final" in t.dir.faults(),
+          "timeout: exit 124, the process group killed; no_final")
 
     check(rig("stop", s.path).returncode == 0 and Session.load(s).stopped
           and "out.txt" in s.fs_diff.read_text(), "stop: fs-diff.txt")
@@ -211,8 +215,75 @@ def main(tmp):
           and read_json(s2.turn(1).stats)["invocations"] == 1,
           "run: start, turn, stop")
 
+    image_tools(tmp, base, turn)
+    exec_cmd()
     refusals(tmp, base, s2)
     schemas(tmp)
+
+
+def image_tools(tmp, base, turn):
+    """--tool NAME: the image's own command, traced in place; --env
+    NAME=VALUE: a plain setting, not redacted."""
+    s = SessionDir(tmp / "s3")
+    r = rig("start", s.path, *base, "--tool", "base64",
+            "--env", "RIG_TEST_PLAIN=plain-0451")
+    check(r.returncode == 0, "start: image tool, plain setting")
+    if r.returncode:
+        return
+    session = Session.load(s)
+    real = session.tools["base64"].image_path
+    check(real and real.startswith("/usr/") and session.tools["base64"].kind
+          == "tool" and session.settings == {"RIG_TEST_PLAIN": "plain-0451"},
+          "session.json: image tool's path, settings")
+    t = turn(s, r"""
+        print(sh("printf hi | base64"))
+        print(sh("command -v base64"))
+        print(os.environ["RIG_TEST_PLAIN"])
+    """, "--max-invocations", "1")
+    check(len(t.trace) == 1 and t.trace[0]["argv"] == ["base64"]
+          and t.trace[0]["stdin"] == "hi" and t.trace[0]["stdout"] == "aGk=\n"
+          and "aGk=" in t.final, "image tool traced in place, I/O intact")
+    check("/usr/local/bin/base64" in t.final and "plain-0451" in t.final
+          and not t.stats["redacted"],
+          "image tool's wrapper first on PATH; plain setting not redacted")
+    check(rig("revoke", s.path, "base64").returncode == 0, "revoke image tool")
+    t = turn(s, r"""
+        print(sh("printf hi | base64; echo rc=$?"))
+    """)
+    check(not t.trace and "rc=127" in t.final,
+          "revoked image tool: wrapper and command gone")
+    rig("stop", s.path)
+    r = rig("start", tmp / "neg-image", *base, "--tool", "no-such-cmd-0451")
+    check(r.returncode != 0 and "no such command" in r.stderr,
+          "start refuses: image tool missing")
+    rig("stop", tmp / "neg-image")
+
+
+def exec_cmd():
+    """rig exec: tools on PATH, MCP servers via mcp-call; stdin and exit
+    status passed through; no network; the container removed."""
+    script = """
+        tool 0 x </dev/null
+        mcp-call echo echo '{"text": "hi"}'
+        mcp-call echo
+        ls /sys/class/net
+        read -r line; echo "in=$line"
+        exit 5
+    """
+    r = rig("exec", "--tool", f"tool={T / 'tool'}",
+            "--mcp", f"echo={T / 'mcp-server'}", "--", "sh", "-c", script,
+            input="abc\n")
+    out = r.stdout.splitlines()
+    check(r.returncode == 5 and out[0] == "0 x"
+          and json.loads(out[1]) == {"content": [{"type": "text",
+                                                  "text": "hi"}]}
+          and json.loads(out[2])[0]["name"] == "echo"
+          and out[3:] == ["lo", "in=abc"],
+          "exec: tool, mcp-call, stdin, exit status; network: lo only")
+    left = subprocess.run(["docker", "ps", "-aq", "--filter",
+                           "name=^aut-rig-exec-"],
+                          capture_output=True, text=True).stdout
+    check(not left.strip(), "exec: container removed")
 
 
 def refusals(tmp, base, existing):
@@ -229,7 +300,7 @@ def refusals(tmp, base, existing):
     cases = [(["--runner", "nope"], "unknown runner"),
              (["--tool", f"m={tmp / 'macho'}"], "macOS binary"),
              (["--tool", f"e={tmp / 'elf'}"], "another architecture"),
-             (["--tool", "noequals"], "NAME=PATH")]
+             (["--mcp", "noequals"], "NAME=PATH")]
     for args, msg in cases:
         r = rig("start", tmp / "neg", *base, *args)
         check(r.returncode != 0 and msg in r.stderr

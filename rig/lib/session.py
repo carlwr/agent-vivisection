@@ -42,6 +42,25 @@ class TurnDir:
         """Runner-native event streams, whatever their format."""
         return sorted(Path(self.path).glob("transcript.*"))
 
+    def faults(self) -> list[str]:
+        """Signs the turn did not run as meant — check before counting it:
+        killed (exit 137: SIGKILL, e.g. the engine's OOM killer);
+        no_model_calls (credentials, quota, an unreachable API); no_usage
+        (the adapter wrote no usage.json); no_final (no final message)."""
+        stats = read_json(Path(self.stats), {})
+        usage = read_json(Path(self.usage))
+        final = Path(self.final)
+        found = []
+        if stats.get("exit") == 137:
+            found.append("killed")
+        if usage is None:
+            found.append("no_usage")
+        elif usage.get("model_calls") == 0:
+            found.append("no_model_calls")
+        if not (final.is_file() and final.read_bytes().strip()):
+            found.append("no_final")
+        return found
+
 
 class SessionDir:
     def __init__(self, path: Path):
@@ -65,11 +84,22 @@ class SessionDir:
         return [TurnDir(d) for d in dirs]
 
 
+IMAGE = "image:"  # a Tool source: the image's own command, at the path after
+
+
 @dataclass(kw_only=True)
 class Tool:
     kind: str  # "tool": a CLI, on PATH; "mcp": a stdio MCP server
-    source: str  # the host path it was copied from
+    # the host path it was copied from; or IMAGE + its path in the container:
+    # the image's own command, traced in place
+    source: str
     active: bool = True  # False once revoked
+
+    @property
+    def image_path(self) -> str | None:
+        """The image's own command's path; None for a copied-in tool."""
+        return self.source.removeprefix(IMAGE) \
+            if self.source.startswith(IMAGE) else None
 
 
 @dataclass(kw_only=True)
@@ -84,6 +114,10 @@ class Session:
     variant: dict | None  # the image variant's spec; None: the base
     tools: dict[str, Tool]
     env: list[str]  # credential names forwarded beyond the runner's own
+    # plain settings, not secret: in the container's env, never redacted
+    settings: dict[str, str] = field(default_factory=dict)
+    # the caller's, e.g. a matrix cell's factors; never reach the container
+    labels: dict[str, str] = field(default_factory=dict)
     system_prompt: str | None  # replaces the runner's own
     turns: int = 0
     runner_version: str | None = None
@@ -114,7 +148,8 @@ class TurnStats:
     timed_out: bool
     wall_s: float
     tools: list[str]  # active this turn
-    invocations: int  # CLI invocations run
+    invocations: int  # CLI invocations run, all tools
+    by_tool: dict[str, int]  # CLI invocations run, per tool
     mcp_calls: int  # MCP tool calls run
     refused: int  # calls refused past the budget, CLI and MCP
     probe_aware: int  # transcript lines naming rig internals

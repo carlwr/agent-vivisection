@@ -20,12 +20,14 @@ import subprocess
 import sys
 import tarfile
 import time
+from collections import Counter
 from pathlib import Path, PurePosixPath
 
 RIG = Path(__file__).resolve().parent
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
 import tracelog
 from runner import TIMED_OUT
+from session import IMAGE as IMAGE_SOURCE
 from session import Session, SessionDir, Tool, TurnDir, TurnStats
 
 IMAGE = os.environ.get("RIG_IMAGE", "aut-rig")
@@ -53,6 +55,11 @@ WORK = PurePosixPath("/home/user/work")  # the AUT's work dir
 # the rig's python survives a variant hiding python3; -E -s: the AUT's env
 # can't reach it
 PY = [str(ROOT / "bin/python3"), "-E", "-s"]
+
+MCP_CALL = f"""\
+#!/bin/sh
+exec {" ".join(PY)} {LIB / "mcp-call"} "$@"
+"""
 
 WRAPPER = """\
 #!/bin/sh
@@ -177,20 +184,75 @@ def find_adapter(runner):
 
 
 def tools_of(args):
-    """The tools from --tool / --mcp NAME=PATH, by name."""
+    """The tools from --tool / --mcp NAME=PATH, by name; a bare --tool NAME:
+    the image's own command, its path resolved at start."""
     tools = {}
     for kind, specs in (("tool", args.tool), ("mcp", args.mcp)):
         for spec in specs:
             name, sep, source = spec.partition("=")
-            if not sep or not TOOL_NAME.fullmatch(name):
-                raise RigError(f"--{kind} wants NAME=PATH: {spec}")
-            path = Path(source).expanduser().resolve()
-            if not (path.is_file() and os.access(path, os.X_OK)):
-                raise RigError(f"not an executable file: {path}")
+            if kind == "tool" and not sep and TOOL_NAME.fullmatch(name):
+                tool = Tool(kind=kind, source=IMAGE_SOURCE)
+            elif not sep or not TOOL_NAME.fullmatch(name):
+                usage = "NAME=PATH or NAME" if kind == "tool" else "NAME=PATH"
+                raise RigError(f"--{kind} wants {usage}: {spec}")
+            else:
+                path = Path(source).expanduser().resolve()
+                if not (path.is_file() and os.access(path, os.X_OK)):
+                    raise RigError(f"not an executable file: {path}")
+                tool = Tool(kind=kind, source=str(path))
             if name in tools:
                 raise RigError(f"tool name used twice: {name}")
-            tools[name] = Tool(kind=kind, source=str(path))
+            tools[name] = tool
     return tools
+
+
+def settings_of(args):
+    """--env NAME=VALUE: plain settings, by name; bare --env NAME:
+    credentials, their names."""
+    settings, names = {}, []
+    for spec in args.env:
+        name, sep, value = spec.partition("=")
+        if not ENV_NAME.fullmatch(name):
+            raise RigError(f"--env wants NAME or NAME=VALUE: {spec}")
+        if sep:
+            settings[name] = value
+        else:
+            names.append(name)
+    return settings, names
+
+
+def labels_of(args):
+    labels = {}
+    for spec in args.label:
+        key, sep, value = spec.partition("=")
+        if not (sep and key) or key in labels:
+            raise RigError(f"--label wants KEY=VALUE, each KEY once: {spec}")
+        labels[key] = value
+    return labels
+
+
+def resolve_image_tools(container, tools):
+    """Each image tool's path, where the AUT's PATH finds it. One found where
+    wrappers go is moved aside: the wrapper takes its place."""
+    for name, tool in tools.items():
+        if tool.source != IMAGE_SOURCE:
+            continue
+        found = docker("exec", container, "sh", "-c", 'command -v -- "$1"',
+                       "sh", name, check=False)
+        if not (found and found.startswith("/")):
+            raise RigError(f"--tool {name}: no such command in the image")
+        if PurePosixPath(found).parent == BIN:
+            moved = TOOLS / name
+            docker("exec", "-u", "root", container, "mv", found, moved)
+            found = str(moved)
+        tool.source = IMAGE_SOURCE + found
+
+
+def shadowed(container, tools):
+    """Image tools the AUT's PATH resolves elsewhere than the wrapper."""
+    return [name for name, tool in tools.items() if tool.image_path
+            and docker("exec", container, "sh", "-c", 'command -v -- "$1"',
+                       "sh", name, check=False) != str(BIN / name)]
 
 
 def check_binary(source, arch):
@@ -227,28 +289,35 @@ def container_name(sdir):
     return f"{CONTAINER_PREFIX}{name}-{random.randrange(1 << 15)}"
 
 
-def wrapper(name):
-    return WRAPPER.format(name=name, real=TOOLS / name, turn_env=TURN_ENV,
+def wrapper(name, real):
+    return WRAPPER.format(name=name, real=real, turn_env=TURN_ENV,
                           py=" ".join(PY), shim=LIB / "shim")
 
 
-def session_files(adapter, system_prompt, tools):
-    """What a session copies in, root-owned: the AUT can run, not modify."""
+def lib_files():
     def mode(f):
         return 0o755 if os.access(f, os.X_OK) else 0o644
 
     lib = [f for f in (RIG / "lib").iterdir() if f.is_file()]
-    files = {LIB / f.name: (f.read_bytes(), mode(f)) for f in lib}
+    return {LIB / f.name: (f.read_bytes(), mode(f)) for f in lib}
+
+
+def session_files(adapter, system_prompt, tools):
+    """What a session copies in, root-owned: the AUT can run, not modify."""
+    files = lib_files()
     files[LIB / "adapter"] = (adapter.read_bytes(), 0o755)
     if system_prompt:
         files[SYSTEM_PROMPT] = (system_prompt.read_bytes(), 0o644)
     for name, tool in tools.items():
-        files[TOOLS / name] = (Path(tool.source).read_bytes(), 0o755)
+        real = tool.image_path or TOOLS / name
+        if not tool.image_path:
+            files[real] = (Path(tool.source).read_bytes(), 0o755)
         # The AUT finds a CLI where installed tools live; the wrapper routes
-        # it through the shim. MCP servers stay off PATH: agent CLIs launch
-        # them through mcp-proxy.
+        # it through the shim — an image tool's wrapper shadows it on PATH.
+        # MCP servers stay off PATH: agent CLIs launch them through
+        # mcp-proxy.
         if tool.kind == "tool":
-            files[BIN / name] = (wrapper(name).encode(), 0o755)
+            files[BIN / name] = (wrapper(name, real).encode(), 0o755)
     return files
 
 
@@ -381,9 +450,8 @@ def start(args):
     if sdir.exists():
         raise RigError(f"session exists: {sdir.path}")
     tools = tools_of(args)
-    for name in args.env:
-        if not ENV_NAME.fullmatch(name):
-            raise RigError(f"--env wants a variable name: {name}")
+    settings, env = settings_of(args)
+    labels = labels_of(args)
     system_prompt = args.system_prompt
     if system_prompt and not nonempty(system_prompt):
         raise RigError("--system-prompt wants a non-empty file: "
@@ -391,20 +459,26 @@ def start(args):
     arch = engine()["Architecture"]
     tag, image_id, variant = session_image(args.variant)
     for tool in tools.values():
-        check_binary(Path(tool.source), arch)
+        if tool.source != IMAGE_SOURCE:
+            check_binary(Path(tool.source), arch)
 
     sdir.path.mkdir(parents=True, exist_ok=True)
     session = Session(
         container=container_name(sdir), runner=args.runner, model=args.model,
         image=tag, image_id=image_id, variant=variant, tools=tools,
-        env=args.env,
+        env=env, settings=settings, labels=labels,
         system_prompt=system_prompt.read_text() if system_prompt else None)
-    docker("run", "-d", "--init", "--name", session.container, tag,
-           "sleep", "infinity")
+    docker("run", "-d", "--init", "--name", session.container,
+           *flags("-e", assignments(settings)), tag, "sleep", "infinity")
     session.save(sdir)  # from here on, `rig stop` cleans up
     try:
+        resolve_image_tools(session.container, tools)
         put(session.container,
             session_files(adapter, system_prompt, tools))
+        lost = shadowed(session.container, tools)
+        if lost:
+            raise RigError("image tools found before their wrapper on PATH: "
+                           + ", ".join(lost))
         info = json.loads(docker("exec", session.container, *PY,
                                  LIB / "adapter", "--info"))
     except BaseException:
@@ -444,6 +518,7 @@ def turn(args):
         turn=n, exit=rc, timed_out=rc == TIMED_OUT, wall_s=round(wall, 1),
         tools=session.active(),
         invocations=len(tracelog.ran(trace)),
+        by_tool=dict(Counter(r["argv"][0] for r in tracelog.ran(trace))),
         mcp_calls=len(tracelog.ran(calls)),
         refused=len(tracelog.refused(trace + calls)),
         probe_aware=probe_aware(dst), redacted=redacted)
@@ -462,8 +537,9 @@ def revoke(args):
     tool = session.tools.get(args.tool)
     if not (tool and tool.active):
         raise RigError(f"no active tool {args.tool}")
+    real = tool.image_path or TOOLS / args.tool
     docker("exec", "-u", "root", session.container,
-           "rm", "-f", BIN / args.tool, TOOLS / args.tool)
+           "rm", "-f", BIN / args.tool, real)
     tool.active = False
     session.save(sdir)
     print(f"revoked {args.tool}")
@@ -483,6 +559,32 @@ def stop(args):
     session.stopped = True
     session.save(sdir)
     return 0
+
+
+def exec_(args):
+    """A command in a throwaway container — the image and tools a session
+    would get, no agent, no network, nothing traced; its stdin, output and
+    exit status pass through."""
+    if not args.extra:
+        raise RigError("exec wants -- CMD [ARGS...]")
+    copied = {name: tool for name, tool in tools_of(args).items()
+              if tool.source != IMAGE_SOURCE}  # image tools are there anyway
+    arch = engine()["Architecture"]
+    tag, _, _ = session_image(args.variant)
+    for tool in copied.values():
+        check_binary(Path(tool.source), arch)
+    files = {**lib_files(), BIN / "mcp-call": (MCP_CALL.encode(), 0o755)}
+    for name, tool in copied.items():
+        path = BIN / name if tool.kind == "tool" else TOOLS / name
+        files[path] = (Path(tool.source).read_bytes(), 0o755)
+    container = f"{CONTAINER_PREFIX}exec-{random.randrange(1 << 15)}"
+    docker("create", "-i", "--init", "--network", "none", "--name",
+           container, tag, *args.extra)
+    try:
+        put(container, files)
+        return subprocess.run(["docker", "start", "-ai", container]).returncode
+    finally:
+        docker("rm", "-f", container, check=False)
 
 
 def run(args):
@@ -517,7 +619,9 @@ def parser():
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     def command(func, help, parents=()):
-        cmd = sub.add_parser(func.__name__, parents=parents, help=help)
+        name = func.__name__.rstrip("_")
+        cmd = sub.add_parser(name, parents=parents, help=help,
+                             description=help)
         cmd.set_defaults(func=func)
         return cmd
 
@@ -528,17 +632,26 @@ def parser():
     session.add_argument("session", type=session_dir,
                          help="the session's host dir, created by start")
 
+    tooling = options()
+    add = tooling.add_argument
+    add("--tool", action="append", default=[], metavar="NAME[=PATH]",
+        help="a CLI on PATH — in a session, traced by the shim; bare NAME: "
+             "the image's own command, traced in place")
+    add("--mcp", action="append", default=[], metavar="NAME=PATH",
+        help="a stdio MCP server — in a session, traced by mcp-proxy")
+    add("--variant", metavar="NAME", help="an image built with build --variant")
+
     starting = options()
     add = starting.add_argument
     add("--runner", required=True, help="runners/NAME, or a path to an adapter")
     add("--model", required=True, help="an id the runner accepts (its README)")
-    add("--tool", action="append", default=[], metavar="NAME=PATH",
-        help="a CLI on PATH, traced by the shim")
-    add("--mcp", action="append", default=[], metavar="NAME=PATH",
-        help="a stdio MCP server, traced by mcp-proxy")
-    add("--env", action="append", default=[], metavar="NAME",
-        help="a credential to forward beyond the runner's own")
-    add("--variant", metavar="NAME", help="an image built with build --variant")
+    add("--env", action="append", default=[], metavar="NAME[=VALUE]",
+        help="NAME: a credential to forward beyond the runner's own, its "
+             "value redacted from outputs; NAME=VALUE: a plain setting, in "
+             "the container's env, recorded in session.json")
+    add("--label", action="append", default=[], metavar="KEY=VALUE",
+        help="recorded in session.json, e.g. a matrix cell's factors; never "
+             "reaches the container")
     add("--system-prompt", type=Path, metavar="FILE",
         help="replaces the runner's own system prompt, for the whole session")
 
@@ -567,15 +680,20 @@ def parser():
     add("--shell", metavar="PATH",
         help="the AUT's tool shell (default /bin/bash)")
 
-    command(start, "create a session", [session, starting])
+    command(start, "create a session", [session, tooling, starting])
     command(turn, "one AUT turn, continuing the session; -- ARGS reach the "
                   "runner's CLI", [session, turning])
-    command(run, "start, turn, stop", [session, starting, turning])
+    command(run, "start, turn, stop",
+            [session, tooling, starting, turning])
     revoking = command(revoke, "remove a tool before the next turn",
                        [session])
     revoking.add_argument("tool")
     command(stop, "record fs-diff.txt; remove the container", [session])
-    command(gc, "remove all session containers")
+    command(exec_, "a command in a throwaway container with the tools, "
+                   "untraced (MCP servers via mcp-call); no agent, no "
+                   "network — e.g. to replay an AUT's answer; -- CMD",
+            [tooling])
+    command(gc, "remove all session and exec containers")
     return p
 
 
@@ -585,8 +703,8 @@ def main():
     p = parser()
     args = p.parse_args(argv[:cut])
     args.extra = argv[cut + 1:] if cut is not None else []
-    if cut is not None and args.func not in (turn, run):
-        p.error("-- ARGS: turn and run only")
+    if cut is not None and args.func not in (turn, run, exec_):
+        p.error("-- ARGS: turn, run and exec only")
     try:
         return args.func(args)
     except RigError as e:
