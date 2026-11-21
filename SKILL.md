@@ -82,9 +82,11 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 
 - **usage** — answer CLI-usage questions ("which invocation lists X?"); free CLI access for verification
 - **task** — domain task needing the CLI; signal is the journey (attempts, dead-ends, retries), not just completion
+- **campaign** — domain tasks in sequence, one per turn of one session; in-session learning probe
+- **uptake** — domain task the CLI serves incidentally, announced as a deployment would, not by the task; does the AUT reach for it?
 - **exam** — explore the CLI without knowing why → orchestrator rug-pulls access → AUT answers usage questions from context only; mental-model probe
 
-AUT is **always** told the CLI's name and that it's on PATH. UX probe of a known CLI, not discovery.
+AUT is **always** told the CLI's name and that it's on PATH — by the prompt, or in uptake by a deployment-shaped note. UX probe of a known CLI, not discovery.
 
 Orchestrator **may** say:
 
@@ -113,8 +115,8 @@ Orchestrator **must not** feed:
 
 Question sets must precede the CLI knowledge that would taint them. Per selected mode:
 
-- `task` / `exam`: write the set before any `--help` / source read. Brief the user; confirm "no CLI runs yet" — delegated orchestrators put the set in their report instead.
-- `usage`: explore the CLI first, then write the set. Always write task/exam sets *before* this exploration.
+- every mode but `usage`: write the set before any `--help` / source read. Brief the user; confirm "no CLI runs yet" — delegated orchestrators put the set in their report instead.
+- `usage`: explore the CLI first, then write the set. Always write the other modes' sets *before* this exploration.
 
 ### Signal per mode
 
@@ -131,6 +133,31 @@ _task_:
 - a fumble-but-finished completion is more informative than a clean one
 - completion itself is secondary — an eval of interfaces inverts this (`methods/comparative-arms.md`)
 - *post-help* attempts are the strongest signal (`scripts/summarize`)
+
+_campaign_:
+
+- in-session learning: outcomes by position — grade, calls, failed calls, `--help` reads per turn
+- a session's score: items passed of K, or summed grades — not all-or-nothing
+- items share the interface, not answers: what carries over is how to use the CLI
+- rotate item order across replicates, each item at each position equally often — else position confounds item
+- control: a no-tools arm's curve — position effects there are not interface learning
+- one `rig turn` per item: budget and final answer per item
+- labels are per session: join each turn's item and position from the plan
+- each turn re-sends the transcript: report cost per position
+- K modest: a runner compacting its context drops what was learned
+
+_uptake_:
+
+- items: realistic multi-step tasks, ≥1 step needing what the CLI holds — a step AUTs often get wrong without it, else uptake cannot move completion
+- the task names no tool and asks for no lookup
+- the note: the may-say content in one line, shaped like a project-instructions file's entry
+  - placed: such a file in the work dir (`rig start --file`), a block before the task, or the system prompt (`rig start --system-prompt`, replacing the runner's own)
+  - a work-dir file: loaded unprompted or not, per runner and version — check in the sanity probe; unloaded, the AUT must find it
+  - same in every tool arm; an MCP arm may add a no-note level — its tool list is a deployment's channel too
+- control: a prompted level — the same task, the CLI named in it — gives the uptake gap
+- outcomes: use_rate first (`methods/comparative-arms.md`), completion second
+- a turn without a CLI call: an outcome, not a run to discard (§"Study shape" post-eval check) — bypasses still show in the transcript
+- the environment's resources (an interpreter, docs) compete with the CLI — part of the measure, held equal across compared arms
 
 _exam_:
 
