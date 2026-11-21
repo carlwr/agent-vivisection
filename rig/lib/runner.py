@@ -1,148 +1,233 @@
-"""The rig's runner-adapter contract, shared by adapters: parse the rig's
-arguments, run the agent CLI, write the turn's outputs.
+"""The rig's runner-adapter contract, shared by adapters: receive the turn
+the rig passes, run the agent CLI, write the turn's outputs.
 
-An adapter wrapping an agent CLI calls `main` with `command` (build the CLI's
-argv) and `collect` (transcript events -> final text, usage); others compose
-the parts (`parse`, `finish`, `Mcp`)."""
+An adapter wrapping an agent CLI calls `main` with `command` (the turn -> the
+CLI's argv) and `collect` (transcript events -> final text, Usage); others
+compose the parts (`receive`, `finish`, `Mcp`)."""
 import argparse
 import json
 import os
-import pathlib
 import signal
 import subprocess
 import sys
 import traceback
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
-WORK = pathlib.Path.home() / "work"
-USAGE = ("model", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
-         "reasoning_tokens", "cost_usd", "model_calls", "stop")
+from session import TurnDir, write_json
+
+WORK = Path.home() / "work"  # the AUT's work dir
+TIMED_OUT = 124  # exit code, as timeout(1)'s
+
+
+@dataclass(kw_only=True)
+class McpServer:
+    command: str
+    args: list[str]
+
+    @property
+    def argv(self) -> list[str]:
+        return [self.command, *self.args]
+
+
+@dataclass(kw_only=True)
+class Turn:
+    """A turn, as the rig passes it."""
+
+    model: str
+    prompt: str
+    out: TurnDir  # outputs; copied out as the session's turn dir
+    state: Path  # persists across the session's turns
+    timeout: int  # seconds
+    cont: bool  # continues the session's conversation
+    no_tools: bool  # none at all, where the runner supports it
+    system_prompt: Path | None  # replaces the runner's own
+    mcp: dict[str, McpServer]  # MCP servers, by name
+    extra: list[str]  # pass-through args, from after `--`
+
+
+@dataclass(kw_only=True)
+class Usage:
+    """usage.json, normalized across runners; None: not reported."""
+
+    model: str | None = None  # resolved where reported, else the requested
+    input_tokens: int | None = None  # not served from cache
+    output_tokens: int | None = None  # incl. reasoning
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    cost_usd: float | None = None
+    model_calls: int | None = None
+    stop: str | None = None  # runner-native stop reason
 
 
 def die(msg):
     """A usage error: exit 2."""
-    print(f"{pathlib.Path(sys.argv[0]).name}: {msg}", file=sys.stderr)
+    print(f"{Path(sys.argv[0]).name}: {msg}", file=sys.stderr)
     sys.exit(2)
 
 
-def parse():
-    """The rig's arguments, plus: prompt (text), mcp_servers (dict), out and
-    state (dirs; state persists across the session's turns)."""
+def receive(env: list[str], version: list[str] | str) -> Turn:
+    """The turn, from the rig's arguments. With --info instead: print
+    {version, env} as JSON and exit — `env`: credential names for the rig to
+    forward; `version`: a string, or argv printing it."""
     p = argparse.ArgumentParser()
-    p.add_argument("--info", action="store_true", help="print {version, env} as JSON")
-    p.add_argument("--model")
-    p.add_argument("--prompt-file")
-    p.add_argument("--out-dir")
+    p.add_argument("--info", action="store_true")
+    for opt in ("--model", "--prompt-file", "--out-dir", "--mcp"):
+        p.add_argument(opt)
     p.add_argument("--timeout", type=int, default=300)
     p.add_argument("--continue", dest="cont", action="store_true")
     p.add_argument("--no-tools", action="store_true")
-    p.add_argument("--system-prompt", help="file")
-    p.add_argument("--mcp", help="file: {name: {command, args}}")
+    p.add_argument("--system-prompt", type=Path)
     argv = sys.argv[1:]
     cut = argv.index("--") if "--" in argv else len(argv)
-    a = p.parse_args(argv[:cut])
-    a.extra = argv[cut + 1:]
-    if a.info:
-        return a
-    if not (a.model and a.prompt_file and a.out_dir and a.mcp):
+    args = p.parse_args(argv[:cut])
+    if args.info:
+        print(json.dumps({"version": version_of(version), "env": env}))
+        sys.exit(0)
+    if not (args.model and args.prompt_file and args.out_dir and args.mcp):
         die("--model, --prompt-file, --out-dir and --mcp are required")
-    a.prompt = pathlib.Path(a.prompt_file).read_text()
-    a.mcp_servers = json.loads(pathlib.Path(a.mcp).read_text())
-    a.out = pathlib.Path(a.out_dir)
-    a.state = a.out.parent / ".state"
-    a.out.mkdir(parents=True, exist_ok=True)
-    a.state.mkdir(exist_ok=True)
-    return a
+    out = TurnDir(Path(args.out_dir))
+    state = out.path.parent / ".state"
+    out.path.mkdir(parents=True, exist_ok=True)
+    state.mkdir(exist_ok=True)
+    servers = json.loads(Path(args.mcp).read_text())
+    return Turn(
+        model=args.model,
+        prompt=Path(args.prompt_file).read_text(),
+        out=out,
+        state=state,
+        timeout=args.timeout,
+        cont=args.cont,
+        no_tools=args.no_tools,
+        system_prompt=args.system_prompt,
+        mcp={name: McpServer(**s) for name, s in servers.items()},
+        extra=argv[cut + 1:],
+    )
 
 
-def info(version, env):
-    v = subprocess.run(version, capture_output=True, text=True).stdout.strip() \
-        if isinstance(version, list) else version
-    print(json.dumps({"version": v, "env": env}))
+def version_of(version):
+    if isinstance(version, str):
+        return version
+    p = subprocess.run(version, capture_output=True, text=True)
+    return p.stdout.strip()
 
 
-def run(cmd, a):
-    """Run the agent CLI in the work dir: stdout -> transcript.jsonl, stderr ->
-    stderr.txt. The exit code; 124 on timeout, the process group killed."""
-    with open(a.out / "transcript.jsonl", "wb") as out, open(a.out / "stderr.txt", "wb") as err:
-        p = subprocess.Popen(cmd, cwd=WORK, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                             start_new_session=True)
+def run(cmd: list[str], turn: Turn) -> int:
+    """Run the agent CLI in the work dir: stdout -> transcript.jsonl, stderr
+    -> stderr.txt. Its exit code; TIMED_OUT on timeout, the process group
+    killed."""
+    with open(turn.out.transcript, "wb") as out, \
+            open(turn.out.stderr, "wb") as err:
+        p = subprocess.Popen(cmd, cwd=WORK, stdin=subprocess.DEVNULL,
+                             stdout=out, stderr=err, start_new_session=True)
         try:
-            rc = p.wait(timeout=a.timeout)
+            rc = p.wait(timeout=turn.timeout)
         except subprocess.TimeoutExpired:
-            killpg(p.pid, signal.SIGTERM)
-            try:
-                p.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                killpg(p.pid, signal.SIGKILL)
-                p.wait()
-            return 124
+            stop_group(p)
+            return TIMED_OUT
     return rc if rc >= 0 else 128 - rc
 
 
-def killpg(pid, sig):
+def stop_group(p):
+    """SIGTERM the process group; SIGKILL it if still there after 10s."""
+    signal_group(p, signal.SIGTERM)
     try:
-        os.killpg(pid, sig)
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        signal_group(p, signal.SIGKILL)
+        p.wait()
+
+
+def signal_group(p, sig):
+    try:
+        os.killpg(p.pid, sig)
     except ProcessLookupError:
         pass
 
 
-def events(a):
+def events(turn: Turn):
     """The transcript's JSON lines; raw control bytes in strings tolerated,
     other unparsable lines skipped."""
-    for line in (a.out / "transcript.jsonl").read_bytes().splitlines():
+    for line in turn.out.transcript.read_bytes().splitlines():
         try:
             yield json.loads(line, strict=False)
         except ValueError:
             pass
 
 
-def finish(a, final, usage):
-    """Write final.txt and usage.json, the latter normalized: every key of
-    USAGE, null where the runner reports nothing."""
-    (a.out / "final.txt").write_text(final or "")
-    (a.out / "usage.json").write_text(json.dumps({k: usage.get(k) for k in USAGE}, indent=2))
+def finish(turn: Turn, final: str | None, usage: Usage) -> None:
+    """Write final.txt and usage.json."""
+    turn.out.final.write_text(final or "")
+    write_json(turn.out.usage, asdict(usage))
 
 
 def main(env, version, command, collect):
-    """env: credential names the rig forwards; version: argv or a string."""
-    a = parse()
-    if a.info:
-        return info(version, env)
-    rc = run(command(a), a)
+    """An adapter around an agent CLI. `env`, `version`: as for `receive`."""
+    turn = receive(env, version)
+    rc = run(command(turn), turn)
     try:
-        final, usage = collect(list(events(a)), a)
-    except Exception:  # noqa: BLE001 - a broken transcript still yields outputs
-        with open(a.out / "stderr.txt", "a") as f:
-            f.write("adapter: collecting outputs failed\n" + traceback.format_exc())
-        final, usage = "", {}
-    finish(a, final, usage)
+        final, usage = collect(list(events(turn)), turn)
+    except Exception:  # a broken transcript still yields outputs
+        with open(turn.out.stderr, "a") as f:
+            f.write("adapter: collecting outputs failed\n")
+            f.write(traceback.format_exc())
+        final, usage = "", Usage()
+    finish(turn, final, usage)
     sys.exit(rc)
+
+
+# --- for `collect`: transcript events are runner-native JSON ---
+
+def select(events: list[dict], **fields) -> list[dict]:
+    """The events with these field values: select(ev, type="result")."""
+    return [e for e in events
+            if all(e.get(k) == v for k, v in fields.items())]
+
+
+def first(items, default=None):
+    return next(iter(items), default)
 
 
 def last(items, default=None):
     return items[-1] if items else default
 
 
+def dig(obj, *keys):
+    """obj[k1][k2]...; None where a level is missing or not a dict."""
+    for k in keys:
+        obj = obj.get(k) if isinstance(obj, dict) else None
+    return obj
+
+
+def total(items, *keys) -> int | float:
+    """The sum of dig(item, *keys) over items, missing as 0."""
+    return sum(dig(item, *keys) or 0 for item in items)
+
+
 class Mcp:
     """Minimal stdio MCP client, for adapters that are their own agent loop."""
 
-    def __init__(self, command, args):
-        self.p = subprocess.Popen([command, *args], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    def __init__(self, server: McpServer):
+        self.proc = subprocess.Popen(server.argv, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL)
         self.id = 0
-        self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                    "clientInfo": {"name": "client", "version": "0"}})
+        self.request("initialize", {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "client", "version": "0"}})
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         self.tools = self.request("tools/list", {}).get("tools", [])
 
     def send(self, msg):
-        self.p.stdin.write((json.dumps(msg) + "\n").encode())
-        self.p.stdin.flush()
+        self.proc.stdin.write((json.dumps(msg) + "\n").encode())
+        self.proc.stdin.flush()
 
     def request(self, method, params):
         self.id += 1
-        self.send({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params})
-        for line in self.p.stdout:
+        self.send({"jsonrpc": "2.0", "id": self.id, "method": method,
+                   "params": params})
+        for line in self.proc.stdout:
             msg = json.loads(line)
             if msg.get("id") == self.id:
                 if "error" in msg:
@@ -150,15 +235,17 @@ class Mcp:
                 return msg.get("result", {})
         raise RuntimeError("MCP server closed")
 
-    def call(self, tool, arguments):
+    def call(self, tool, arguments) -> str:
         """The tool's text content; "ERROR: ..." on failure."""
         try:
-            r = self.request("tools/call", {"name": tool, "arguments": arguments})
-        except Exception as e:  # noqa: BLE001
+            r = self.request("tools/call", {"name": tool,
+                                            "arguments": arguments})
+        except Exception as e:
             return f"ERROR: {e}"
-        text = "\n".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
-        return ("ERROR: " if r.get("isError") else "") + text
+        texts = [c.get("text", "") for c in r.get("content", [])
+                 if c.get("type") == "text"]
+        return ("ERROR: " if r.get("isError") else "") + "\n".join(texts)
 
     def close(self):
-        self.p.stdin.close()
-        self.p.wait(timeout=5)
+        self.proc.stdin.close()
+        self.proc.wait(timeout=5)

@@ -2,47 +2,54 @@
 """rig runner adapter: Claude Code CLI, API-key auth."""
 import json
 import uuid
+from dataclasses import asdict
 
 import runner
+from runner import Usage, first, last, select
 
 
-def command(a):
-    # --bare: no OAuth, hooks, CLAUDE.md discovery, auto-memory — on top of the
-    # container, whose disk holds nothing for them anyway. --setting-sources
-    # and --strict-mcp-config: same, belt and braces. --disable-slash-commands
-    # keeps bundled skills out of the AUT's prompt.
-    cmd = ["claude", "-p", "--bare", "--model", a.model,
+def command(turn):
+    # --bare: no OAuth, hooks, CLAUDE.md discovery, auto-memory — on top of
+    # the container, whose disk holds nothing for them anyway.
+    # --setting-sources and --strict-mcp-config: same, belt and braces.
+    # --disable-slash-commands keeps bundled skills out of the AUT's prompt.
+    cmd = ["claude", "-p", "--bare", "--model", turn.model,
            "--output-format", "stream-json", "--verbose",
-           "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
+           "--setting-sources", "", "--strict-mcp-config",
+           "--disable-slash-commands",
            "--permission-mode", "bypassPermissions",
-           "--tools", "" if a.no_tools else "Bash,Read"]
-    if a.mcp_servers:  # the rig's map is claude's mcpServers shape
-        cmd += ["--mcp-config", json.dumps({"mcpServers": a.mcp_servers})]
-    if a.system_prompt:
-        cmd += ["--system-prompt-file", a.system_prompt]
-    sid = a.state / "claude-session"
-    if a.cont:
-        cmd += ["--resume", sid.read_text()]
+           "--tools", "" if turn.no_tools else "Bash,Read"]
+    if turn.mcp:  # the rig's map is claude's mcpServers shape
+        servers = {name: asdict(s) for name, s in turn.mcp.items()}
+        cmd += ["--mcp-config", json.dumps({"mcpServers": servers})]
+    if turn.system_prompt:
+        cmd += ["--system-prompt-file", str(turn.system_prompt)]
+    session = turn.state / "claude-session"
+    if turn.cont:
+        cmd += ["--resume", session.read_text()]
     else:
-        sid.write_text(str(uuid.uuid4()))
-        cmd += ["--session-id", sid.read_text()]
-    return cmd + a.extra + ["--", a.prompt]  # --tools is variadic: the prompt follows `--`
+        session.write_text(str(uuid.uuid4()))
+        cmd += ["--session-id", session.read_text()]
+    # --tools is variadic: the prompt follows `--`
+    return cmd + turn.extra + ["--", turn.prompt]
 
 
-def collect(ev, a):
-    init = next((e for e in ev if e.get("type") == "system" and e.get("subtype") == "init"), {})
-    res = runner.last([e for e in ev if e.get("type") == "result"], {})
-    u = res.get("usage") or {}
-    return res.get("result"), {
-        "model": init.get("model"),
-        "input_tokens": u.get("input_tokens"),
-        "output_tokens": u.get("output_tokens"),
-        "cache_read_tokens": u.get("cache_read_input_tokens"),
-        "cache_write_tokens": u.get("cache_creation_input_tokens"),
-        "cost_usd": res.get("total_cost_usd"),
-        "model_calls": res.get("num_turns"),
-        "stop": res.get("subtype"),
-    }
+def collect(events, turn):
+    init = first(select(events, type="system", subtype="init"), {})
+    result = last(select(events, type="result"), {})
+    tokens = result.get("usage") or {}
+    return result.get("result"), Usage(
+        model=init.get("model"),
+        input_tokens=tokens.get("input_tokens"),
+        output_tokens=tokens.get("output_tokens"),
+        cache_read_tokens=tokens.get("cache_read_input_tokens"),
+        cache_write_tokens=tokens.get("cache_creation_input_tokens"),
+        cost_usd=result.get("total_cost_usd"),
+        model_calls=result.get("num_turns"),
+        stop=result.get("subtype"),
+    )
 
 
-runner.main(["ANTHROPIC_API_KEY"], ["claude", "--version"], command, collect)
+if __name__ == "__main__":
+    runner.main(["ANTHROPIC_API_KEY"], ["claude", "--version"], command,
+                collect)

@@ -23,12 +23,15 @@ import time
 
 import tracelog
 
+NOT_RUN = 127  # the shell's "command not found"
+
 
 def parent_cmd(ppid):
     try:
         with open(f"/proc/{ppid}/cmdline", "rb") as f:
-            return f.read().rstrip(b"\0").replace(b"\0", b" ").decode("utf-8", "replace")
-    except OSError:
+            argv = f.read().rstrip(b"\0").replace(b"\0", b" ")
+            return argv.decode("utf-8", "replace")
+    except OSError:  # no /proc, e.g. macOS
         pass
     try:
         ps = ["ps", "-o", "command=", "-p", str(ppid)]
@@ -38,6 +41,8 @@ def parent_cmd(ppid):
 
 
 def pending_stdin():
+    """Stdin if data arrives within 0.2s: agent harnesses may leave it an
+    open, silent pipe, which a read would block on."""
     try:
         if os.isatty(0) or not select.select([0], [], [], 0.2)[0]:
             return b""
@@ -54,35 +59,41 @@ def emit(fd, data):
         pass
 
 
+def text(data):
+    return data.decode("utf-8", "replace")
+
+
 def main():
     env = os.environ
     name = env.get("VIVI_NAME") or os.path.basename(sys.argv[0])
     real, trace = env["VIVI_REAL_BIN"], env["VIVI_TRACE_FILE"]
     cap = int(env.get("VIVI_MAX_INVOCATIONS") or 0)
+    args = sys.argv[1:]
     ppid = os.getppid()
-    rec = {"ts": time.time(), "argv": [name, *sys.argv[1:]], "cwd": os.getcwd(),
-           "pid": os.getpid(), "ppid": ppid, "parent_cmd": parent_cmd(ppid)}
+    record = {"ts": time.time(), "argv": [name, *args], "cwd": os.getcwd(),
+              "pid": os.getpid(), "ppid": ppid, "parent_cmd": parent_cmd(ppid)}
 
-    if not tracelog.reserve(f"{trace}.{name}.count", cap):
+    if not tracelog.reserve(trace, name, cap):
         msg = f"{name}: invocation budget exhausted ({cap}/{cap}); refusing\n"
         emit(2, msg.encode())
-        tracelog.append(trace, {**rec, "stdin": "", "stdout": "", "stderr": msg,
-                                "exit": 127, "refused": True})
-        return 127
+        tracelog.append(trace, {**record, "stdin": "", "stdout": "",
+                                "stderr": msg, "exit": NOT_RUN,
+                                "refused": True})
+        return NOT_RUN
 
     stdin = pending_stdin()
-    rec["ts"] = time.time()
+    record["ts"] = time.time()
     try:
-        p = subprocess.run([real, *sys.argv[1:]], input=stdin, capture_output=True)
+        p = subprocess.run([real, *args], input=stdin, capture_output=True)
         out, err, rc = p.stdout, p.stderr, p.returncode
     except OSError as e:
-        out, err, rc = b"", f"{name}: {e.strerror}: {real}\n".encode(), 127
-    rc = rc if rc >= 0 else 128 - rc  # killed by a signal: the shell's convention
+        out, err, rc = b"", f"{name}: {e.strerror}: {real}\n".encode(), NOT_RUN
+    rc = rc if rc >= 0 else 128 - rc  # killed by a signal: the shell's way
     emit(1, out)
     emit(2, err)
-    text = lambda b: b.decode("utf-8", "replace")  # noqa: E731
-    tracelog.append(trace, {**rec, "stdin": text(stdin), "stdout": text(out),
-                            "stderr": text(err), "exit": rc})
+    tracelog.append(trace, {**record, "stdin": text(stdin),
+                            "stdout": text(out), "stderr": text(err),
+                            "exit": rc})
     return rc
 
 

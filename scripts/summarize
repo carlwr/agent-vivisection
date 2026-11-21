@@ -17,80 +17,102 @@ help leaves little post-help signal.
 Usage: summarize SESSION_DIR... > turns.jsonl
 """
 import json
-import pathlib
 import sys
 from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
 
-HELP = ("--help", "-h")
+LIB = Path(__file__).resolve().parent.parent / "rig" / "lib"
+sys.path.insert(0, str(LIB))  # the modules below
+import tracelog
+from session import SessionDir, read_json
 
-
-def jsonl(f):
-    for line in f.read_bytes().splitlines() if f.exists() else []:
-        try:
-            yield json.loads(line)
-        except ValueError:
-            pass
-
-
-def read(f):
-    return json.loads(f.read_text()) if f.exists() else {}
+HELP_FLAGS = ("--help", "-h")
+IDENTITY = ("runner", "model", "image_id", "runner_version", "variant")
 
 
-def sub_of(argv):
-    return next((x for x in argv[1:] if not x.startswith("-")), None)
+@dataclass
+class Call:
+    """A CLI invocation that ran."""
+
+    ts: float
+    argv: list[str]
+    exit: int
+    stderr: str
+
+    @property
+    def line(self):
+        return " ".join(self.argv)
+
+    @property
+    def sub(self):
+        """The first non-flag arg; None if there is none."""
+        return next((x for x in self.argv[1:] if not x.startswith("-")), None)
+
+    @property
+    def help(self):
+        """None: not a help call; "": top-level help; else the subcommand's."""
+        args = self.argv[1:]
+        if args[:1] == ["help"]:
+            return args[1] if len(args) > 1 else ""
+        if any(x in HELP_FLAGS for x in args):
+            return self.sub or ""
+        return None
 
 
-def help_target(argv):
-    """None: not a help call; "": top-level help; else the subcommand's."""
-    if argv[1:2] == ["help"]:
-        return argv[2] if len(argv) > 2 else ""
-    return (sub_of(argv) or "") if any(x in HELP for x in argv[1:]) else None
+def informed(calls, sub=None):
+    """The calls after the first help call, help calls dropped — of `sub`,
+    after its own first help call, if given."""
+    def boundary(c):
+        return c.help is not None if sub is None else c.help == sub
+
+    def attempt(c):
+        return c.help is None and (sub is None or c.sub == sub)
+
+    start = next((c.ts for c in calls if boundary(c)), None)
+    if start is None:
+        return []
+    return [c.line for c in calls if c.ts > start and attempt(c)]
 
 
-def after_first(recs, is_boundary, keep):
-    t0 = next((r["ts"] for r in recs if is_boundary(r)), None)
-    return [" ".join(r["argv"]) for r in recs
-            if t0 is not None and r["ts"] > t0 and keep(r)]
+def tool_name(record):
+    return (record["msg"].get("params") or {}).get("name")
 
 
-def turn(session, d, td):
-    t, u = read(td / "turn.json"), read(td / "usage.json")
-    if u.get("input_tokens") is not None:
-        u["cache_miss"] = u["input_tokens"] + (u.get("cache_write_tokens") or 0)
-    recs = sorted((r for r in jsonl(td / "trace.jsonl") if not r.get("refused")),
-                  key=lambda r: r["ts"])
-    helps = [r for r in recs if help_target(r["argv"]) is not None]
-    subs = {help_target(r["argv"]) for r in helps} - {""}
-    calls = [(r["msg"].get("params") or {}).get("name") for r in jsonl(td / "mcp-trace.jsonl")
-             if r.get("dir") == "c2s" and not r.get("refused") and isinstance(r.get("msg"), dict)
-             and r["msg"].get("method") == "tools/call"]
+def summary(sdir, session, td):
+    stats, usage = read_json(td.stats, {}), read_json(td.usage, {})
+    if usage.get("input_tokens") is not None:
+        writes = usage.get("cache_write_tokens") or 0
+        usage["cache_miss"] = usage["input_tokens"] + writes
+    calls = sorted((Call(r["ts"], r["argv"], r["exit"], r["stderr"])
+                    for r in tracelog.ran(tracelog.read(td.trace))),
+                   key=lambda c: c.ts)
+    helps = {c.help for c in calls if c.help is not None}
+    mcp = tracelog.ran(tracelog.tool_calls(tracelog.read(td.mcp_trace)))
     return {
-        "session": str(session), "turn": t.get("turn"),
-        **{k: d.get(k) for k in ("runner", "model", "image_id", "runner_version", "variant")},
-        **{k: v for k, v in t.items() if k != "turn"},
-        "usage": u,
-        "subcommands": dict(Counter(sub_of(r["argv"]) or "(none)" for r in recs)),
-        "help_calls": len(helps),
-        "errors": [{"argv": r["argv"], "stderr": r["stderr"][:200]} for r in recs if r["exit"]],
-        "post_help": after_first(recs, lambda r: help_target(r["argv"]) is not None,
-                                 lambda r: help_target(r["argv"]) is None),
-        "post_help_sub": {s: after_first(recs, lambda r, s=s: help_target(r["argv"]) == s,
-                                         lambda r, s=s: sub_of(r["argv"]) == s
-                                         and help_target(r["argv"]) is None)
-                          for s in sorted(subs)},
-        "mcp_tools": dict(Counter(calls)),
+        "session": str(sdir.path), "turn": stats.get("turn"),
+        **{k: session.get(k) for k in IDENTITY},
+        **{k: v for k, v in stats.items() if k != "turn"},
+        "usage": usage,
+        "subcommands": dict(Counter(c.sub or "(none)" for c in calls)),
+        "help_calls": sum(c.help is not None for c in calls),
+        "errors": [{"argv": c.argv, "stderr": c.stderr[:200]}
+                   for c in calls if c.exit],
+        "post_help": informed(calls),
+        "post_help_sub": {s: informed(calls, s) for s in sorted(helps - {""})},
+        "mcp_tools": dict(Counter(tool_name(r) for r in mcp)),
     }
 
 
 def main(dirs):
     if not dirs:
-        sys.exit(__doc__.rsplit("\n\n", 1)[1].strip())
-    for s in map(pathlib.Path, dirs):
-        if not (s / "session.json").is_file():
-            sys.exit(f"summarize: not a rig session: {s}")
-        d = read(s / "session.json")
-        for td in sorted(s.glob("turn-*"), key=lambda p: int(p.name[5:])):
-            print(json.dumps(turn(s, d, td), ensure_ascii=False))
+        sys.exit(__doc__.rsplit("\n\n", 1)[1].strip())  # its Usage line
+    for sdir in map(SessionDir, map(Path, dirs)):
+        if not sdir.exists():
+            sys.exit(f"summarize: not a rig session: {sdir.path}")
+        session = read_json(sdir.record)
+        for td in sdir.turns():
+            print(json.dumps(summary(sdir, session, td), ensure_ascii=False))
 
 
 if __name__ == "__main__":

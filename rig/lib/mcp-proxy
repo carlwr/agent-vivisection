@@ -16,63 +16,74 @@ import threading
 import time
 
 import tracelog
+from tracelog import C2S, S2C
 
 
 def parse(line):
+    """A message as JSON, else as text."""
     try:
         return json.loads(line)
     except ValueError:
         return line.decode("utf-8", "replace").rstrip("\n")
 
 
+def refusal(request, cap):
+    note = f"invocation budget exhausted ({cap}/{cap}); refusing"
+    return {"jsonrpc": "2.0", "id": request.get("id"),
+            "result": {"content": [{"type": "text", "text": note}],
+                       "isError": True}}
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--name", required=True)
     p.add_argument("--trace", required=True)
-    p.add_argument("--cap", type=int, default=0, help="tool-call budget; 0: none")
+    p.add_argument("--cap", type=int, default=0,
+                   help="tool-call budget; 0: none")
     p.add_argument("server", nargs="+")
-    a = p.parse_args()
-    budget = f"{a.trace}.{a.name}.count"
+    args = p.parse_args()
     lock = threading.Lock()
 
     def log(direction, msg, refused=False):
-        rec = {"ts": time.time(), "server": a.name, "dir": direction, "msg": msg}
-        tracelog.append(a.trace, {**rec, "refused": True} if refused else rec)
+        record = {"ts": time.time(), "server": args.name, "dir": direction,
+                  "msg": msg}
+        if refused:
+            record["refused"] = True
+        tracelog.append(args.trace, record)
 
     def to_client(line):
         with lock:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
 
-    with open(f"{a.trace}.{a.name}.stderr", "ab") as err:
-        srv = subprocess.Popen(a.server, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+    with open(f"{args.trace}.{args.name}.stderr", "ab") as err:
+        server = subprocess.Popen(args.server, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=err)
 
     def pump():
-        for line in srv.stdout:
-            log("s2c", parse(line))
+        for line in server.stdout:
+            log(S2C, parse(line))
             to_client(line)
 
-    t = threading.Thread(target=pump, daemon=True)
-    t.start()
+    replies = threading.Thread(target=pump, daemon=True)
+    replies.start()
     for line in sys.stdin.buffer:
         if not line.strip():
             continue
         msg = parse(line)
         if isinstance(msg, dict) and msg.get("method") == "tools/call" \
-                and not tracelog.reserve(budget, a.cap):
-            log("c2s", msg, refused=True)
-            note = f"invocation budget exhausted ({a.cap}/{a.cap}); refusing"
-            reply = {"jsonrpc": "2.0", "id": msg.get("id"),
-                     "result": {"content": [{"type": "text", "text": note}], "isError": True}}
-            log("s2c", reply, refused=True)
+                and not tracelog.reserve(args.trace, args.name, args.cap):
+            reply = refusal(msg, args.cap)
+            log(C2S, msg, refused=True)
+            log(S2C, reply, refused=True)
             to_client((json.dumps(reply) + "\n").encode())
             continue
-        log("c2s", msg)
-        srv.stdin.write(line)
-        srv.stdin.flush()
-    srv.stdin.close()
-    t.join(timeout=5)
-    return srv.wait()
+        log(C2S, msg)
+        server.stdin.write(line)
+        server.stdin.flush()
+    server.stdin.close()
+    replies.join(timeout=5)
+    return server.wait()
 
 
 if __name__ == "__main__":

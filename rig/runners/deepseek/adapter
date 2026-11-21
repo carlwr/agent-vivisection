@@ -13,7 +13,6 @@ answer | round_cap | deadline | api_error.
 import argparse
 import json
 import os
-import pathlib
 import re
 import subprocess
 import sys
@@ -22,147 +21,250 @@ import urllib.error
 import urllib.request
 
 import runner
+from runner import Usage, dig
 
 API = "https://api.deepseek.com/v1/chat/completions"
+KEY = "DEEPSEEK_API_KEY"
 CLIP = 16000  # tool-result bytes returned to the model
-BASH = {"type": "function", "function": {
-    "name": "bash",
-    "description": "Run a single shell command and return its stdout (truncated to 16 KB). "
-                   "stderr is appended after a [stderr] header. "
-                   "The command may invoke any CLI on PATH.",
-    "parameters": {"type": "object", "properties": {"command": {"type": "string"}},
-                   "required": ["command"]}}}
+EXIT = {"answer": 0, "round_cap": 0, "deadline": runner.TIMED_OUT}  # else 1
 
 
-def own_args(extra):
+def function(name, description, parameters=None):
+    return {"type": "function", "function": {
+        "name": name, "description": description,
+        "parameters": parameters or {"type": "object", "properties": {}}}}
+
+
+BASH = function(
+    "bash",
+    "Run a single shell command and return its stdout (truncated to 16 KB). "
+    "stderr is appended after a [stderr] header. "
+    "The command may invoke any CLI on PATH.",
+    {"type": "object", "properties": {"command": {"type": "string"}},
+     "required": ["command"]})
+
+
+def options(extra):
     """Pass-through options: the adapter's knobs."""
     p = argparse.ArgumentParser(prog="deepseek adapter")
-    p.add_argument("--reasoning-effort", choices=["none", "low", "medium", "high", "max", "xhigh"],
+    p.add_argument("--reasoning-effort",
+                   choices=["none", "low", "medium", "high", "max", "xhigh"],
                    help="omitted: the model's default (may reason); none: off")
     p.add_argument("--max-rounds", type=int, default=20)
     p.add_argument("--timeout-per-call", type=int, default=180)
-    p.add_argument("--retries", type=int, default=2, help="on transient HTTP errors")
+    p.add_argument("--retries", type=int, default=2,
+                   help="on transient HTTP errors")
     return p.parse_args(extra)
 
 
-def bash(cmd):
-    if not cmd.strip():
+def bash(command):
+    if not command.strip():
         return "ERROR: empty command"
     try:
-        r = subprocess.run(cmd, shell=True, executable=os.environ.get("SHELL", "/bin/sh"),
-                           capture_output=True, text=True, timeout=60, cwd=runner.WORK,
-                           stdin=subprocess.DEVNULL)
+        r = subprocess.run(command, shell=True,
+                           executable=os.environ.get("SHELL", "/bin/sh"),
+                           capture_output=True, text=True, timeout=60,
+                           cwd=runner.WORK, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return "ERROR: command timed out"
-    out = r.stdout + (f"\n[stderr]\n{r.stderr}" if r.stderr else "")
-    return (f"[exit={r.returncode}]\n" if r.returncode else "") + out
+    status = f"[exit={r.returncode}]\n" if r.returncode else ""
+    stderr = f"\n[stderr]\n{r.stderr}" if r.stderr else ""
+    return status + r.stdout + stderr
 
 
-def main():
-    a = runner.parse()
-    if a.info:
-        return runner.info("chat-completions API (stdlib adapter)", ["DEEPSEEK_API_KEY"])
-    o = own_args(a.extra)
-    if not os.environ.get("DEEPSEEK_API_KEY"):
-        runner.die("DEEPSEEK_API_KEY not set")
-    deadline = time.monotonic() + a.timeout
-    headers = {"Authorization": f"Bearer {os.environ['DEEPSEEK_API_KEY']}",
+def function_name(server, tool):
+    """`<server>__<tool>`, in the API's function-name alphabet and length."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", f"{server}__{tool}")[:64]
+
+
+class Tools:
+    """The model's tools, as API functions, and their dispatch."""
+
+    def __init__(self, turn):
+        self.functions = [] if turn.no_tools else [BASH]
+        self.routes = {}  # function name -> (MCP client, its tool's name)
+        self.clients = []
+        for server, spec in turn.mcp.items():
+            client = runner.Mcp(spec)
+            self.clients.append(client)
+            for tool in client.tools:
+                name = function_name(server, tool["name"])
+                self.routes[name] = (client, tool["name"])
+                self.functions.append(function(
+                    name, tool.get("description", ""), tool.get("inputSchema")))
+
+    def call(self, name, arguments):
+        if name in self.routes:
+            client, tool = self.routes[name]
+            return client.call(tool, arguments)
+        if name == "bash" and BASH in self.functions:
+            return bash(arguments.get("command") or "")
+        return f"ERROR: unknown tool '{name}'"
+
+    def run(self, calls):
+        """The model's tool calls run: a result per call."""
+        results = []
+        for c in calls:
+            text = self.call(c["function"]["name"], arguments(c))
+            results.append({"id": c["id"], "content": text[:CLIP]})
+        return results
+
+    def close(self):
+        for client in self.clients:
+            client.close()
+
+
+def transient(e):
+    """Worth a retry: a network error, a timeout, or HTTP 429 / 5xx."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code == 429 or e.code >= 500
+    return isinstance(e, OSError)
+
+
+def poster(key, opts, deadline):
+    """POST a request body, the JSON response back; transient errors retried
+    with backoff, within the turn's deadline."""
+    headers = {"Authorization": f"Bearer {key}",
                "Content-Type": "application/json"}
 
-    def call(body):
-        for attempt in range(o.retries + 1):
+    def post(body):
+        for attempt in range(opts.retries + 1):
             left = deadline - time.monotonic()
             if left <= 0:
                 raise TimeoutError("turn deadline")
-            req = urllib.request.Request(API, json.dumps(body).encode(), headers)
+            req = urllib.request.Request(API, json.dumps(body).encode(),
+                                         headers)
+            timeout = min(opts.timeout_per_call, left)
             try:
-                with urllib.request.urlopen(req, timeout=min(o.timeout_per_call, left)) as r:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
                     return json.load(r)
-            except (urllib.error.URLError, TimeoutError):
-                if attempt == o.retries:
+            except OSError as e:
+                if attempt == opts.retries or not transient(e):
                     raise
                 time.sleep(2 ** attempt)
 
-    tools, routes, servers = ([] if a.no_tools else [BASH]), {}, []
-    for name, spec in a.mcp_servers.items():
-        srv = runner.Mcp(spec["command"], spec["args"])
-        servers.append(srv)
-        for t in srv.tools:
-            fn = re.sub(r"[^A-Za-z0-9_-]", "_", f"{name}__{t['name']}")[:64]
-            routes[fn] = (srv, t["name"])
-            tools.append({"type": "function", "function": {
-                "name": fn, "description": t.get("description", ""),
-                "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}})
+    return post
 
-    state = a.state / "deepseek-messages.json"
-    messages = json.loads(state.read_text()) if a.cont and state.exists() else []
-    if not messages and a.system_prompt:
-        messages.append({"role": "system", "content": pathlib.Path(a.system_prompt).read_text()})
-    messages.append({"role": "user", "content": a.prompt})
-    transcript, stop, final, model = [], "round_cap", "", None
-    tot = dict.fromkeys(("miss", "hit", "out", "reasoning"), 0)
 
-    for i in range(o.max_rounds):
-        body = {"model": a.model, "messages": messages, **({"tools": tools} if tools else {}),
-                **({"reasoning_effort": o.reasoning_effort} if o.reasoning_effort else {})}
+def reasoning_tokens(usage):
+    return dig(usage, "completion_tokens_details", "reasoning_tokens") or 0
+
+
+def add_usage(total, resp):
+    """Add one response's usage into the turn's."""
+    u = resp.get("usage") or {}
+    total.model = resp.get("model") or total.model
+    total.input_tokens += u.get("prompt_cache_miss_tokens") or 0
+    total.cache_read_tokens += u.get("prompt_cache_hit_tokens") or 0
+    total.output_tokens += u.get("completion_tokens") or 0
+    total.reasoning_tokens += reasoning_tokens(u)
+
+
+def entry(i, choice, usage):
+    """A model call, as the transcript records it."""
+    msg = choice["message"]
+    calls = msg.get("tool_calls") or []
+    return {
+        "round": i,
+        "content": msg.get("content"),
+        "reasoning_content": msg.get("reasoning_content"),
+        "finish_reason": choice.get("finish_reason"),
+        "tool_calls": [{"id": c["id"], **c["function"]} for c in calls],
+        "usage": {"prompt_tokens": usage.get("prompt_tokens"),
+                  "completion_tokens": usage.get("completion_tokens"),
+                  "reasoning_tokens": reasoning_tokens(usage)},
+    }
+
+
+def echo(msg):
+    """The assistant message as the API takes it back: `content` a string
+    (even empty), `tool_calls` verbatim, `reasoning_content` after thinking
+    (else 400)."""
+    back = {"role": "assistant", "content": msg.get("content") or ""}
+    if msg.get("reasoning_content"):
+        back["reasoning_content"] = msg["reasoning_content"]
+    if msg.get("tool_calls"):
+        back["tool_calls"] = msg["tool_calls"]
+    return back
+
+
+def arguments(call):
+    try:
+        return json.loads(call["function"]["arguments"] or "{}")
+    except ValueError:
+        return {}
+
+
+def converse(model, messages, tools, post, opts, deadline):
+    """Model calls, each extending `messages`, until an answer, the round
+    cap or the deadline: the transcript, the final answer, the usage."""
+    log, final = [], ""
+    usage = Usage(input_tokens=0, output_tokens=0, cache_read_tokens=0,
+                  reasoning_tokens=0, stop="round_cap")
+    body = {"model": model, "messages": messages}
+    if tools.functions:
+        body["tools"] = tools.functions
+    if opts.reasoning_effort:
+        body["reasoning_effort"] = opts.reasoning_effort
+    for i in range(opts.max_rounds):
         try:
-            resp = call(body)
-        except Exception as e:  # noqa: BLE001
-            stop = "deadline" if time.monotonic() >= deadline else "api_error"
+            resp = post(body)
+        except Exception as e:
+            past = time.monotonic() >= deadline
+            usage.stop = "deadline" if past else "api_error"
             print(f"ERROR: API call failed: {e}", file=sys.stderr)
             break
-        model = resp.get("model") or model
-        u = resp.get("usage") or {}
-        rt = (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
-        for k, v in (("miss", u.get("prompt_cache_miss_tokens")), ("hit", u.get("prompt_cache_hit_tokens")),
-                     ("out", u.get("completion_tokens")), ("reasoning", rt)):
-            tot[k] += v or 0
+        add_usage(usage, resp)
         choice = resp["choices"][0]
         msg = choice["message"]
+        log.append(entry(i, choice, resp.get("usage") or {}))
+        messages.append(echo(msg))
         calls = msg.get("tool_calls") or []
-        entry = {"round": i, "content": msg.get("content"),
-                 "reasoning_content": msg.get("reasoning_content"),
-                 "finish_reason": choice.get("finish_reason"),
-                 "tool_calls": [{"id": c["id"], **c["function"]} for c in calls],
-                 "usage": {"prompt_tokens": u.get("prompt_tokens"),
-                           "completion_tokens": u.get("completion_tokens"), "reasoning_tokens": rt}}
-        transcript.append(entry)
-        # The echoed assistant turn needs `content` as a string (even empty),
-        # `tool_calls` verbatim, and `reasoning_content` after thinking (else 400).
-        messages.append({"role": "assistant", "content": msg.get("content") or "",
-                         **({"reasoning_content": msg["reasoning_content"]}
-                            if msg.get("reasoning_content") else {}),
-                         **({"tool_calls": calls} if calls else {})})
         if not calls:
-            final, stop = msg.get("content") or "", "answer"
+            final, usage.stop = msg.get("content") or "", "answer"
             break
-        for c in calls:
-            fn = c["function"]["name"]
-            try:
-                args = json.loads(c["function"]["arguments"] or "{}")
-            except ValueError:
-                args = {}
-            if fn in routes:
-                result = routes[fn][0].call(routes[fn][1], args)
-            elif fn == "bash" and tools:
-                result = bash(args.get("command") or "")
-            else:
-                result = f"ERROR: unknown tool '{fn}'"
-            messages.append({"role": "tool", "tool_call_id": c["id"], "content": result[:CLIP]})
-            entry.setdefault("tool_results", []).append({"id": c["id"], "content": result[:CLIP]})
+        results = tools.run(calls)
+        log[-1]["tool_results"] = results
+        messages.extend({"role": "tool", "tool_call_id": r["id"],
+                         "content": r["content"]} for r in results)
         if time.monotonic() >= deadline:
-            stop = "deadline"
+            usage.stop = "deadline"
             break
+    usage.model_calls = len(log)
+    return log, final, usage
 
-    for srv in servers:
-        srv.close()
-    state.write_text(json.dumps(messages))
-    (a.out / "transcript.json").write_text(json.dumps(transcript, indent=2, ensure_ascii=False))
-    runner.finish(a, final, {
-        "model": model, "input_tokens": tot["miss"], "output_tokens": tot["out"],
-        "cache_read_tokens": tot["hit"], "reasoning_tokens": tot["reasoning"],
-        "model_calls": len(transcript), "stop": stop})
-    return {"answer": 0, "round_cap": 0, "deadline": 124}.get(stop, 1)
+
+def history(turn, saved):
+    """The conversation so far, plus this turn's prompt."""
+    messages = []
+    if turn.cont and saved.exists():
+        messages = json.loads(saved.read_text())
+    if not messages and turn.system_prompt:
+        messages.append({"role": "system",
+                         "content": turn.system_prompt.read_text()})
+    messages.append({"role": "user", "content": turn.prompt})
+    return messages
+
+
+def main():
+    turn = runner.receive([KEY], "chat-completions API (stdlib adapter)")
+    opts = options(turn.extra)
+    key = os.environ.get(KEY) or runner.die(f"{KEY} not set")
+    deadline = time.monotonic() + turn.timeout
+    saved = turn.state / "deepseek-messages.json"
+    messages = history(turn, saved)
+    post = poster(key, opts, deadline)
+    tools = Tools(turn)
+    try:
+        log, final, usage = converse(turn.model, messages, tools, post, opts,
+                                     deadline)
+    finally:
+        tools.close()
+    saved.write_text(json.dumps(messages))
+    transcript = turn.out.path / "transcript.json"
+    transcript.write_text(json.dumps(log, indent=2, ensure_ascii=False))
+    runner.finish(turn, final, usage)
+    return EXIT.get(usage.stop, 1)
 
 
 if __name__ == "__main__":

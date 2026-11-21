@@ -7,7 +7,7 @@ Knows sessions, turns, tools, runners. Knows nothing of what a session is for.
 ## Requirements
 
 - a docker engine reachable via `docker` — any engine; on macOS e.g. colima (a Linux VM running Docker; the `docker` CLI talks to it)
-- Python 3.9+
+- Python 3.11+ on the host — the image brings its own; macOS's bundled python3 may be older
 - tools under test: Linux executables for the engine's architecture — `rig start` rejects others
 
 ## Usage
@@ -41,22 +41,8 @@ rig start  "$s" --runner claude --model haiku --mcp myserver=/path/to/linux/myse
 
 ## Session dir
 
-```
-session.json        runner, model, image id, runner version, system prompt, tools (active/revoked),
-                    forwarded env names
-turn-N/
-  prompt.txt
-  final.txt         AUT's final message
-  transcript.*      runner-native event stream
-  usage.json        normalized usage (below)
-  stderr.txt
-  trace.jsonl       one record per CLI invocation: lib/trace.schema.json
-  mcp-trace.jsonl   one record per MCP message: lib/mcp-trace.schema.json
-  turn.json         exit, timed_out, wall_s, tools, invocations, mcp_calls, refused,
-                    probe_aware, redacted
-  work/             AUT's working dir after the turn
-fs-diff.txt         paths the session changed in the container, rig's own excluded
-```
+- layout and records — `session.json`, `turn-N/`, `turn.json`: `lib/session.py`
+- trace records: `lib/trace.schema.json`, `lib/mcp-trace.schema.json`
 
 `probe_aware`: transcript lines naming rig internals — the AUT looked behind its tools (read a wrapper, the shim, rig files). A heuristic: `ls /opt` alone goes unflagged.
 
@@ -72,23 +58,16 @@ fs-diff.txt         paths the session changed in the container, rig's own exclud
 
 ## Runners
 
-`runners/<name>/adapter`, run inside the container. The contract — arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`. Per-runner auth, models and caveats: `runners/<name>/README.md`. Adding a runner: that dir plus the CLI install in `image/Dockerfile`.
+`runners/<name>/adapter`, run inside the container.
+
+- the contract — arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`
+- per-runner auth, models and caveats: `runners/<name>/README.md`
+- adding a runner: that dir plus the CLI install in `image/Dockerfile`
 
 ## usage.json
 
-```
-model               resolved id where the runner reports one, else the requested id
-input_tokens        input not served from cache
-output_tokens       incl. reasoning
-cache_read_tokens
-cache_write_tokens
-reasoning_tokens
-cost_usd
-model_calls
-stop                runner-native stop reason
-```
-
-`null`: not reported by that runner. Uncached-input cost proxy: `input_tokens + cache_write_tokens`.
+- fields: `Usage` in `lib/runner.py`; `null`: not reported by that runner
+- uncached-input cost proxy: `input_tokens + cache_write_tokens`
 
 Runner overhead, re-sent by every model call — the floor of a run's input:
 

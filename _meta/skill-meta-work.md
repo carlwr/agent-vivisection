@@ -39,7 +39,7 @@ Guidelines:
 
 - some defensiveness in script style is warranted (early errors can be valuable in this context)
 
-- after rig changes: `rig/test/run` — offline, seconds; then live runner checks on cheap models
+- after rig changes: the self-tests (`rig/README.md`); then live runner checks on cheap models
 
 
 ## Documented recipes vs. committed scripts

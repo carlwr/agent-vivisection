@@ -7,8 +7,10 @@ import json
 import os
 import pathlib
 import sys
+from dataclasses import asdict
 
 import runner
+from runner import Usage
 
 PRELUDE = """\
 import json, os, subprocess, sys
@@ -17,25 +19,31 @@ import runner
 CONTRACT = json.loads(os.environ["RIG_TEST_CONTRACT"])
 _clients = {}
 def sh(cmd):
-    r = subprocess.run(cmd, shell=True, executable=os.environ["SHELL"], capture_output=True, text=True)
+    r = subprocess.run(cmd, shell=True, executable=os.environ["SHELL"],
+                       capture_output=True, text=True)
     return r.stdout + r.stderr
 def mcp(server, tool, **args):
     if server not in _clients:
-        _clients[server] = runner.Mcp(**CONTRACT["mcp"][server])
+        spec = runner.McpServer(**CONTRACT["mcp"][server])
+        _clients[server] = runner.Mcp(spec)
     return _clients[server].call(tool, args)
 """
 
 
-def command(a):
+def command(turn):
+    sp = turn.system_prompt
     os.environ["RIG_TEST_LIB"] = str(pathlib.Path(runner.__file__).parent)
     os.environ["RIG_TEST_CONTRACT"] = json.dumps({
-        "continue": a.cont, "no_tools": a.no_tools, "extra": a.extra, "mcp": a.mcp_servers,
-        "system_prompt": pathlib.Path(a.system_prompt).read_text() if a.system_prompt else None})
-    return [sys.executable, "-c", PRELUDE + a.prompt]
+        "continue": turn.cont, "no_tools": turn.no_tools, "extra": turn.extra,
+        "mcp": {name: asdict(s) for name, s in turn.mcp.items()},
+        "system_prompt": sp.read_text() if sp else None})
+    return [sys.executable, "-c", PRELUDE + turn.prompt]
 
 
-def collect(ev, a):
-    return (a.out / "transcript.jsonl").read_text(), {"model": a.model, "stop": "done"}
+def collect(events, turn):
+    final = turn.out.transcript.read_text()
+    return final, Usage(model=turn.model, stop="done")
 
 
-runner.main(["RIG_TEST_SECRET"], "self-test", command, collect)
+if __name__ == "__main__":
+    runner.main(["RIG_TEST_SECRET"], "self-test", command, collect)
