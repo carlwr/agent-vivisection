@@ -140,7 +140,8 @@ def deepseek(tmp):
     api = Api(reply(reasoning="plan", hit=64, miss=36, out=20, calls=[
                   ("c1", "bash", {"command": "printf hi"}),
                   ("c2", "echo__echo", {"text": "yo"}),
-                  ("c3", "nope", {})]),
+                  ("c3", "nope", {}),
+                  ("c4", "bash", {"command": r"printf '\267x'"})]),
               reply("done", hit=128, miss=22, out=10))
     rc, out = deepseek_turn(tmp, api)
     log = read_json(out.path / "transcript.json")
@@ -149,12 +150,12 @@ def deepseek(tmp):
     check(functions == ["bash", "echo__echo"],
           "functions: bash, MCP tools as <server>__<tool>")
     check([r["content"] for r in log[0]["tool_results"]]
-          == ["hi", "yo", "ERROR: unknown tool 'nope'"],
-          "tool calls routed: bash, MCP, unknown")
+          == ["hi", "yo", "ERROR: unknown tool 'nope'", "\ufffdx"],
+          "tool calls routed: bash, MCP, unknown; non-UTF-8 output replaced")
     sent = api.requests[1]["messages"]
-    check([m["role"] for m in sent] == ["user", "assistant"] + ["tool"] * 3
+    check([m["role"] for m in sent] == ["user", "assistant"] + ["tool"] * 4
           and sent[1]["reasoning_content"] == "plan"
-          and [m["tool_call_id"] for m in sent[2:]] == ["c1", "c2", "c3"],
+          and [m["tool_call_id"] for m in sent[2:]] == ["c1", "c2", "c3", "c4"],
           "results back: the assistant turn echoed, a tool message per call")
     check(read_json(out.usage) == {
               "model": "deepseek-resolved", "input_tokens": 58,
@@ -167,7 +168,7 @@ def deepseek(tmp):
     rc, out = deepseek_turn(tmp, api, n=2)
     sent = api.requests[1]["messages"]
     check(rc == 0 and len(api.requests) == 2
-          and out.final.read_text() == "again" and len(sent) == 7
+          and out.final.read_text() == "again" and len(sent) == 8
           and sent[-1] == {"role": "user", "content": "go"},
           "--continue: the conversation so far; a 503 retried")
 

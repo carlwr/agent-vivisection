@@ -63,8 +63,9 @@ def bash(command):
     try:
         r = subprocess.run(command, shell=True,
                            executable=os.environ.get("SHELL", "/bin/sh"),
-                           capture_output=True, text=True, timeout=60,
-                           cwd=runner.WORK, stdin=subprocess.DEVNULL)
+                           capture_output=True, text=True, errors="replace",
+                           timeout=60, cwd=runner.WORK,
+                           stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return "ERROR: command timed out"
     status = f"[exit={r.returncode}]\n" if r.returncode else ""
@@ -105,7 +106,10 @@ class Tools:
         """The model's tool calls run: a result per call."""
         results = []
         for c in calls:
-            text = self.call(c["function"]["name"], arguments(c))
+            try:
+                text = self.call(c["function"]["name"], arguments(c))
+            except Exception as e:  # a tool's failure is the model's to see
+                text = f"ERROR: {type(e).__name__}: {e}"
             results.append({"id": c["id"], "content": text[:CLIP]})
         return results
 
