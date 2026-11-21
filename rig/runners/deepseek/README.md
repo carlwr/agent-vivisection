@@ -16,7 +16,6 @@ curl -sS https://api.deepseek.com/models -H "Authorization: Bearer $DEEPSEEK_API
 
 - older ids survive as server-side aliases; `usage.json` `.model` records the resolved id — pin that
 - flash tier: the cheap workhorse; pro: deeper reasoning, costlier
-- default reasoning differs per id and has shifted across releases — pass `--reasoning-effort` explicitly (`none` disables)
 
 ## Tools
 
@@ -29,6 +28,7 @@ MCP servers: the adapter is the MCP client; each server tool becomes a function 
 The adapter's knobs; defaults in the adapter:
 
 - `--reasoning-effort` — `none` / `low` / `medium` suffice for CLI probes; the top levels can stall for minutes
+  - flash at `low` can still reason long on hard items (seen: ~35k tokens, 3 min); `none` bounds cost and wall time
 - `--max-rounds` — model-call cap; hitting it: `usage.json` `.stop == "round_cap"`
 - `--timeout-per-call` — raise for pro at high effort
 

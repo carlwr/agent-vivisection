@@ -20,6 +20,10 @@ docker run --rm -e DEEPSEEK_API_KEY aut-rig opencode models deepseek
 - `--no-tools`: none
 - MCP servers: a config file outside the work dir, via `OPENCODE_CONFIG`; their tools appear as `<server>_<tool>`
 
+## Pass-through (`-- ...`)
+
+Flags besides the adapter's `--tools` reach `opencode run`, e.g. `--variant LEVEL`: the provider's reasoning effort.
+
 ## System prompt
 
 - `rig start --system-prompt`: the run agent's prompt, replacing the provider prompt; opencode still adds its environment section

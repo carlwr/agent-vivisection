@@ -55,6 +55,9 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
   - tier names change across generations — match a tier by the provider's description and price
   - recency: release dates, from the provider's full catalog — not id order or a truncated listing (listing commands: runner docs)
   - an older model only for a stated reason (price, wall time, availability), given in the report
+- reasoning effort, where the runner passes it through (runner docs): set explicitly
+  - a cost and wall-time lever
+  - defaults are the runner's or provider's, and can change
 - system prompt: the runner's own, or replaced for the session (`rig start --system-prompt`) — a framing input; hold it constant across compared runs
 - mode/modes
 - factors: the inputs above that vary across sessions, with their levels

@@ -19,6 +19,7 @@ MCP servers: `--mcp-config` from the rig's map; their tools appear as `mcp__<ser
   - the AUT is told its remaining budget: a framing input, keep it constant across compared runs
   - too tight truncates the final answer (observed at $0.03, haiku, five-invocation exploration)
 - `--append-system-prompt <text>` — record the text used
+- `--effort LEVEL` — reasoning effort
 
 ## System prompt
 
