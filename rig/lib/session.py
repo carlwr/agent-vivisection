@@ -113,6 +113,8 @@ class Session:
     image_id: str
     variant: dict | None  # the image variant's spec; None: the base
     tools: dict[str, Tool]
+    # work-dir seeds: path in the work dir -> the host file or dir copied there
+    files: dict[str, str] = field(default_factory=dict)
     env: list[str]  # credential names forwarded beyond the runner's own
     # plain settings, not secret: in the container's env, never redacted
     settings: dict[str, str] = field(default_factory=dict)

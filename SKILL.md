@@ -28,7 +28,7 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 - **runner** — the agent harness an AUT runs in: `rig/runners/*/`, or the subagent runner
 - **AUT config** — runner + model + runner flags; the **fleet**: a study's AUT configs
 - **target** — the CLI under probe; **alternative** — another interface compared against it (`methods/comparative-arms.md`)
-- **environment** — what the AUT finds besides its tools: a rig image variant
+- **environment** — what the AUT finds besides its tools: a rig image variant, work-dir files
 - **study** — one use of this skill: inputs, sessions, report
 - **session** — one rig container plus one AUT conversation: one run; a **turn** — one prompt, continuing it
 - **mode** — what a session asks of the AUT (Modes)
@@ -49,7 +49,10 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 ## Study inputs
 
 - tools: the target, plus any alternatives — CLIs and/or stdio MCP servers; Linux executables (the rig's containers run Linux)
-- environment: a rig image variant — man pages, extra packages, hidden commands, AUT shell (`rig/README.md`); trace in place what the AUT may use instead of the tools
+- environment:
+  - a rig image variant — man pages, extra packages, hidden commands, AUT shell (`rig/README.md`)
+  - work-dir files — fixtures, a project-instructions file (`rig start --file`)
+  - trace in place what the AUT may use instead of the tools
 - runner(s): `rig/runners/*/`, or the in-process subagent (`subagent-runner.md`) — those with credentials at hand (Credentials below)
 - model per runner: the latest model of the chosen tier (cheapest first)
   - tier names change across generations — match a tier by the provider's description and price
@@ -152,6 +155,7 @@ _Crafting_:
   - predict: say what a given one does or outputs
   - repair: fix one failing its check
   - review: flag its planted defects — clean controls catch over-flagging
+- the artifact: inline in the prompt, or a work-dir file
 - the environment changes what a shape measures — with the domain's interpreter reachable:
   - predict collapses to running it
   - produce, repair: the tools compete with trial runs

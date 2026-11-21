@@ -142,6 +142,47 @@ def put(container, files):
     docker("cp", "-q", "-", f"{container}:/", input=buf.getvalue())
 
 
+def work_owner(container):
+    """The work dir's uid and gid: the AUT's, as the image made it. Read from
+    a copy-out, which needs no running container."""
+    p = subprocess.run(["docker", "cp", f"{container}:{WORK}", "-"],
+                       capture_output=True)
+    if p.returncode:
+        raise RigError(f"docker cp: {p.stderr.decode(errors='replace')}")
+    with tarfile.open(fileobj=io.BytesIO(p.stdout)) as tar:
+        top = tar.next()
+    return top.uid, top.gid
+
+
+def seed(container, files):
+    """Copy --file sources into the work dir, in order, owned like it: the
+    AUT can edit them."""
+    uid, gid = work_owner(container)
+
+    def owned(member):
+        member.uid, member.gid, member.uname, member.gname = uid, gid, "", ""
+        return member
+
+    def member(path):
+        return str(WORK / path).lstrip("/")
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        made = set()
+        for rel, source in files.items():
+            # docker cp makes missing parents root-owned: add them first
+            for parent in reversed(PurePosixPath(rel).parents[:-1]):
+                if parent not in made:
+                    made.add(parent)
+                    d = tarfile.TarInfo(member(parent))
+                    d.type, d.mode = tarfile.DIRTYPE, 0o755
+                    d.mtime = time.time()
+                    tar.addfile(owned(d))
+            tar.add(source, arcname=member(rel), filter=owned)
+    # -a: the members' owner, not root
+    docker("cp", "-a", "-q", "-", f"{container}:/", input=buf.getvalue())
+
+
 def flags(flag, values):
     """flags("-e", ["A", "B"]) == ["-e", "A", "-e", "B"]"""
     return [x for v in values for x in (flag, v)]
@@ -204,6 +245,26 @@ def tools_of(args):
                 raise RigError(f"tool name used twice: {name}")
             tools[name] = tool
     return tools
+
+
+def files_of(args):
+    """--file REL=PATH: host files or dirs for the work dir, by their path in
+    it; REL `.`: the work dir itself."""
+    files = {}
+    for spec in args.file:
+        rel, sep, source = spec.partition("=")
+        dest = PurePosixPath(rel)
+        if not (sep and rel and source) or dest.is_absolute() \
+                or ".." in dest.parts:
+            raise RigError(f"--file wants REL=PATH, REL inside the work dir: "
+                           f"{spec}")
+        path = Path(source).expanduser().resolve()
+        if not path.exists():
+            raise RigError(f"--file: no such file or dir: {path}")
+        if str(dest) in files:
+            raise RigError(f"--file path used twice: {rel}")
+        files[str(dest)] = str(path)
+    return files
 
 
 def settings_of(args):
@@ -450,6 +511,7 @@ def start(args):
     if sdir.exists():
         raise RigError(f"session exists: {sdir.path}")
     tools = tools_of(args)
+    files = files_of(args)
     settings, env = settings_of(args)
     labels = labels_of(args)
     system_prompt = args.system_prompt
@@ -466,7 +528,7 @@ def start(args):
     session = Session(
         container=container_name(sdir), runner=args.runner, model=args.model,
         image=tag, image_id=image_id, variant=variant, tools=tools,
-        env=env, settings=settings, labels=labels,
+        files=files, env=env, settings=settings, labels=labels,
         system_prompt=system_prompt.read_text() if system_prompt else None)
     docker("run", "-d", "--init", "--name", session.container,
            *flags("-e", assignments(settings)), tag, "sleep", "infinity")
@@ -475,6 +537,8 @@ def start(args):
         resolve_image_tools(session.container, tools)
         put(session.container,
             session_files(adapter, system_prompt, tools))
+        if files:
+            seed(session.container, files)
         lost = shadowed(session.container, tools)
         if lost:
             raise RigError("image tools found before their wrapper on PATH: "
@@ -569,6 +633,7 @@ def exec_(args):
         raise RigError("exec wants -- CMD [ARGS...]")
     copied = {name: tool for name, tool in tools_of(args).items()
               if tool.source != IMAGE_SOURCE}  # image tools are there anyway
+    seeded = files_of(args)
     arch = engine()["Architecture"]
     tag, _, _ = session_image(args.variant)
     for tool in copied.values():
@@ -582,6 +647,8 @@ def exec_(args):
            container, tag, *args.extra)
     try:
         put(container, files)
+        if seeded:
+            seed(container, seeded)
         return subprocess.run(["docker", "start", "-ai", container]).returncode
     finally:
         docker("rm", "-f", container, check=False)
@@ -640,6 +707,10 @@ def parser():
     add("--mcp", action="append", default=[], metavar="NAME=PATH",
         help="a stdio MCP server — in a session, traced by mcp-proxy")
     add("--variant", metavar="NAME", help="an image built with build --variant")
+    add("--file", action="append", default=[], metavar="REL=PATH",
+        help="a host file or dir, copied to REL in the AUT's work dir, owned "
+             "by the AUT; REL `.`: the work dir itself; in order, a later "
+             "one overlaying an earlier")
 
     starting = options()
     add = starting.add_argument

@@ -36,6 +36,9 @@ rig start  "$s" --runner claude --model haiku --mcp myserver=/path/to/linux/myse
 rig start  "$s" --runner claude --model haiku --variant man --tool man --env LANG=C.UTF-8 \
   --label arm=cli --label rep=2
 
+# work-dir files: a fixture dir as the work dir, a file overlaid on it
+rig start  "$s" --runner claude --model haiku --file .=fixture/ --file AGENTS.md=note.md
+
 # no agent: a command where the AUT would run, offline — e.g. replaying an answer
 rig exec --tool mycli=/path/to/linux/mycli -- mycli list --all
 rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"id": "x"}'
@@ -48,6 +51,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - `--env NAME`: a credential — read per turn (prefix each call, or export within one shell block), its value redacted from copied-out files
 - `--env NAME=VALUE`: a plain setting — in the container's env, recorded in `session.json`, never redacted
 - `--label KEY=VALUE`: the caller's, e.g. a matrix cell's factors — in `session.json`, never in the container
+- `--file REL=PATH`: seeds the AUT's work dir, AUT-owned — in each turn's `work/` copy and in `fs-diff.txt`, like the AUT's own files
 - `rig exec`: a throwaway container — no network, no trace, stdin and exit status passed through
   - `mcp-call`: its MCP client (`lib/mcp-call`)
 - `rig gc` removes containers left by crashed callers
@@ -61,7 +65,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 
 ## What the AUT sees
 
-- the image, its prompt, its tools on PATH — nothing from the host: no bind mounts; files are copied in and out
+- the image, its prompt, its tools on PATH, its work dir's seeds — nothing else from the host: no bind mounts; files are copied in and out
 - a fresh `HOME` per session: no config, memory or history crosses sessions
 - the network — open: agent CLIs need their APIs
 - the trace mechanics, if it looks: a tool's PATH entry is a wrapper naming the shim and the real binary; running that binary directly bypasses the trace (check transcripts)
