@@ -51,25 +51,43 @@ def command(turn):
     return cmd + turn.extra + ["--", turn.prompt]
 
 
+COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
+          "output_tokens", "reasoning_output_tokens")
+
+
+def this_turn(done, turn):
+    """This turn's usage: `turn.completed` reports the thread's running
+    totals, so a resumed turn's carries every earlier turn's — the previous
+    turn's totals, kept in the state dir, are subtracted."""
+    kept = turn.state / "codex-usage.json"
+    now = {k: total(done, k) for k in COUNTS}
+    before = (json.loads(kept.read_text())
+              if turn.cont and kept.exists() else {})
+    if done:  # a turn without one leaves the totals where they were
+        kept.write_text(json.dumps(now))
+    return {k: max(0, now[k] - before.get(k, 0)) for k in COUNTS}
+
+
 def collect(events, turn):
     started = select(events, type="thread.started")
     if started and not turn.cont:
         thread(turn).write_text(started[0]["thread_id"])
     completed = select(events, type="turn.completed")
     done = [e.get("usage") or {} for e in completed]
+    used = this_turn(done, turn)
     # cached and cache-write input are parts of input here, not additions
-    cached = total(done, "cached_input_tokens")
-    written = total(done, "cache_write_input_tokens")
+    cached = used["cached_input_tokens"]
+    written = used["cache_write_input_tokens"]
     reports_writes = any("cache_write_input_tokens" in u for u in done)
     out = turn.out.final  # codex writes it: --output-last-message
     final = out.read_text() if out.exists() else ""
     return final, Usage(
         model=turn.model,
-        input_tokens=total(done, "input_tokens") - cached - written,
-        output_tokens=total(done, "output_tokens"),
+        input_tokens=used["input_tokens"] - cached - written,
+        output_tokens=used["output_tokens"],
         cache_read_tokens=cached,
         cache_write_tokens=written if reports_writes else None,
-        reasoning_tokens=total(done, "reasoning_output_tokens"),
+        reasoning_tokens=used["reasoning_output_tokens"],
         stop=last([e["type"] for e in events if e.get("type") in ENDS]),
     )
 

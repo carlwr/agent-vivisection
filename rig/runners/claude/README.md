@@ -32,3 +32,6 @@ MCP servers: `--mcp-config` from the rig's map; their tools appear as `mcp__<ser
 ## Tokens
 
 Cache reads grow with model calls: each re-reads the prefix — tool schemas, conversation so far. Report them separately when comparing runs of different length.
+
+- cost: reported as the session's running total — on a resumed turn the adapter subtracts the previous turn's (kept in the state dir)
+- token counts: per turn, as reported

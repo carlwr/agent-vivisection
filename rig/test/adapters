@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Adapter self-test, offline — no docker, no model, seconds: the agent-CLI
+adapters' `collect` against recorded turns, and the deepseek adapter's agent
+loop against a scripted API.
+
+Fixtures: fixtures/<runner>/turn-N/, recorded turns as the rig copied them
+out — the transcript, and final.txt and usage.json as the adapter made them.
+Re-record after a runner's transcript format changes: a cheap 2-turn
+session, the second turn continuing the first, with test/tool and
+test/mcp-server as its tools; keep each turn's transcript.jsonl, final.txt
+and usage.json.
+
+Usage: adapters
+"""
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import urllib.error
+from dataclasses import asdict
+from pathlib import Path
+from unittest import mock
+
+T = Path(__file__).resolve().parent
+RIG = T.parent
+sys.path.insert(0, str(RIG / "lib"))  # the modules below
+import runner
+from session import SessionDir, TurnDir, read_json
+
+fails = []
+
+
+def check(ok, what):
+    print(("ok   " if ok else "FAIL ") + what)
+    if not ok:
+        fails.append(what)
+
+
+def adapter(name):
+    """runners/NAME/adapter as a module; its main left unrun."""
+    path = RIG / "runners" / name / "adapter"
+    loader = importlib.machinery.SourceFileLoader(f"{name}_adapter", str(path))
+    module = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def recorded(tmp):
+    """Each recorded turn's transcript yields its final.txt and usage.json."""
+    for fixture in sorted((T / "fixtures").iterdir()):
+        name = fixture.name
+        collect = adapter(name).collect
+        state = tmp / name / ".state"
+        state.mkdir(parents=True)
+        for n, td in enumerate(SessionDir(fixture).turns(), 1):
+            out = TurnDir(tmp / name / td.path.name)
+            shutil.copytree(td.path, out.path)
+            expected = read_json(td.usage)
+            turn = runner.Turn(
+                model=expected["model"], prompt="", out=out, state=state,
+                timeout=60, cont=n > 1, no_tools=False, system_prompt=None,
+                mcp={}, extra=[])
+            final, usage = collect(list(runner.events(turn)), turn)
+            check((final or "") == td.final.read_text()
+                  and asdict(usage) == expected,
+                  f"{name} {td.path.name}: final.txt and usage.json "
+                  "reproduced")
+
+
+def reply(content="", calls=(), reasoning=None, hit=0, miss=0, out=0):
+    """A chat-completions response; calls: (id, function, arguments)."""
+    msg = {"role": "assistant", "content": content}
+    if reasoning:
+        msg["reasoning_content"] = reasoning
+    if calls:
+        msg["tool_calls"] = [
+            {"id": i, "type": "function",
+             "function": {"name": f, "arguments": json.dumps(args)}}
+            for i, f, args in calls]
+    return {"model": "deepseek-resolved",
+            "choices": [{"message": msg,
+                         "finish_reason": "tool_calls" if calls else "stop"}],
+            "usage": {"prompt_tokens": hit + miss, "completion_tokens": out,
+                      "prompt_cache_hit_tokens": hit,
+                      "prompt_cache_miss_tokens": miss,
+                      "completion_tokens_details": {"reasoning_tokens": 1}}}
+
+
+def http_error(code):
+    return urllib.error.HTTPError("https://api", code, "scripted", {}, None)
+
+
+class Api:
+    """A scripted API: each request answered by the next of `script` — a
+    response, or an exception to raise. Request bodies kept."""
+
+    def __init__(self, *script):
+        self.script, self.requests = list(script), []
+
+    def urlopen(self, req, timeout):
+        self.requests.append(json.loads(req.data))
+        step = self.script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return io.BytesIO(json.dumps(step).encode())
+
+
+def deepseek_turn(tmp, api, n=1):
+    """Run the deepseek adapter's main against `api` as turn n of the
+    session in tmp; its exit code and out dir. MCP: test/mcp-server as
+    `echo`."""
+    out = TurnDir.of(tmp / "out", n)
+    prompt, mcp, work = tmp / "prompt.txt", tmp / "mcp.json", tmp / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    prompt.write_text("go")
+    mcp.write_text(json.dumps({"echo": {"command": sys.executable,
+                                        "args": [str(T / "mcp-server")]}}))
+    argv = ["adapter", "--model", "deepseek-test", "--prompt-file", prompt,
+            "--out-dir", out.path, "--mcp", mcp, "--timeout", "60",
+            *(["--continue"] if n > 1 else []), "--", "--retries", "1"]
+    with mock.patch.object(sys, "argv", list(map(str, argv))), \
+            mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-key"}), \
+            mock.patch.object(runner, "WORK", work), \
+            mock.patch("urllib.request.urlopen", api.urlopen), \
+            mock.patch("time.sleep"), \
+            mock.patch("sys.stderr", io.StringIO()):  # its error reports
+        rc = adapter("deepseek").main()
+    return rc, out
+
+
+def deepseek(tmp):
+    """The deepseek agent loop: tool calls routed and answered, usage
+    summed, the conversation kept across turns, errors retried if
+    transient."""
+    api = Api(reply(reasoning="plan", hit=64, miss=36, out=20, calls=[
+                  ("c1", "bash", {"command": "printf hi"}),
+                  ("c2", "echo__echo", {"text": "yo"}),
+                  ("c3", "nope", {})]),
+              reply("done", hit=128, miss=22, out=10))
+    rc, out = deepseek_turn(tmp, api)
+    log = read_json(out.path / "transcript.json")
+    check(rc == 0 and out.final.read_text() == "done", "answer: exit 0, final")
+    functions = [f["function"]["name"] for f in api.requests[0]["tools"]]
+    check(functions == ["bash", "echo__echo"],
+          "functions: bash, MCP tools as <server>__<tool>")
+    check([r["content"] for r in log[0]["tool_results"]]
+          == ["hi", "yo", "ERROR: unknown tool 'nope'"],
+          "tool calls routed: bash, MCP, unknown")
+    sent = api.requests[1]["messages"]
+    check([m["role"] for m in sent] == ["user", "assistant"] + ["tool"] * 3
+          and sent[1]["reasoning_content"] == "plan"
+          and [m["tool_call_id"] for m in sent[2:]] == ["c1", "c2", "c3"],
+          "results back: the assistant turn echoed, a tool message per call")
+    check(read_json(out.usage) == {
+              "model": "deepseek-resolved", "input_tokens": 58,
+              "output_tokens": 30, "cache_read_tokens": 192,
+              "cache_write_tokens": None, "reasoning_tokens": 2,
+              "cost_usd": None, "model_calls": 2, "stop": "answer"},
+          "usage.json: summed, cache hit/miss split")
+
+    api = Api(http_error(503), reply("again"))
+    rc, out = deepseek_turn(tmp, api, n=2)
+    sent = api.requests[1]["messages"]
+    check(rc == 0 and len(api.requests) == 2
+          and out.final.read_text() == "again" and len(sent) == 7
+          and sent[-1] == {"role": "user", "content": "go"},
+          "--continue: the conversation so far; a 503 retried")
+
+    api = Api(http_error(400))
+    rc, out = deepseek_turn(tmp / "fresh", api)
+    check(rc == 1 and len(api.requests) == 1
+          and read_json(out.usage)["stop"] == "api_error",
+          "a 400: not retried; stop api_error, exit 1")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="rig-adapters-") as d:
+        recorded(Path(d) / "recorded")
+        deepseek(Path(d) / "deepseek")
+    print(f"{len(fails)} failed" if fails else "all passed")
+    sys.exit(1 if fails else 0)

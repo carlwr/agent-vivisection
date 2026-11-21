@@ -1,0 +1,11 @@
+{
+  "model": "gpt-6-luna",
+  "input_tokens": 3,
+  "output_tokens": 8,
+  "cache_read_tokens": 10728,
+  "cache_write_tokens": 74,
+  "reasoning_tokens": 0,
+  "cost_usd": null,
+  "model_calls": null,
+  "stop": "turn.completed"
+}

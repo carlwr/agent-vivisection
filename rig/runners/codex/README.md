@@ -33,3 +33,4 @@ Cheap-fleet pick: the id described as fast/affordable. `usage.json` `.model`: th
 - parallel tool calls: trace order interleaves
 - stderr carries informational notices; ignore for structured signal
 - `usage.json`: `model_calls` and `cost_usd` not reported; `stop` is the last turn event's type
+- usage: reported as the thread's running totals — on a resumed turn the adapter subtracts the previous turn's (kept in the state dir)

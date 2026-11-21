@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"01a1fb82-b437-7b61-be47-9807ca05211b"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll run the shell command once and check the echo tool’s required input, then call it once."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/bash -lc 'tool 0 hello'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/bash -lc 'tool 0 hello'","aggregated_output":"0 hello\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"mcp_tool_call","server":"echo","tool":"echo","arguments":{"text":"hi"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"mcp_tool_call","server":"echo","tool":"echo","arguments":{"text":"hi"},"result":{"content":[{"type":"text","text":"hi"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Shell: `0 hello`\nEcho: `hi`"}}
+{"type":"turn.completed","usage":{"input_tokens":31521,"cached_input_tokens":20784,"cache_write_input_tokens":10728,"output_tokens":456,"reasoning_output_tokens":294}}

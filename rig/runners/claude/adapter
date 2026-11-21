@@ -34,6 +34,18 @@ def command(turn):
     return cmd + turn.extra + ["--", turn.prompt]
 
 
+def turn_cost(cost, turn):
+    """This turn's cost: `total_cost_usd` is the session's running total, so
+    a resumed turn's carries every earlier turn's — the previous total, kept
+    in the state dir, is subtracted. (Its token counts are per turn.)"""
+    if cost is None:
+        return None
+    kept = turn.state / "claude-cost"
+    before = float(kept.read_text()) if turn.cont and kept.exists() else 0.0
+    kept.write_text(repr(cost))
+    return max(0.0, cost - before)
+
+
 def collect(events, turn):
     init = first(select(events, type="system", subtype="init"), {})
     result = last(select(events, type="result"), {})
@@ -44,7 +56,7 @@ def collect(events, turn):
         output_tokens=tokens.get("output_tokens"),
         cache_read_tokens=tokens.get("cache_read_input_tokens"),
         cache_write_tokens=tokens.get("cache_creation_input_tokens"),
-        cost_usd=result.get("total_cost_usd"),
+        cost_usd=turn_cost(result.get("total_cost_usd"), turn),
         model_calls=result.get("num_turns"),
         stop=result.get("subtype"),
     )

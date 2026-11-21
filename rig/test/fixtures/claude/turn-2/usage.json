@@ -1,0 +1,11 @@
+{
+  "model": "claude-haiku-5-5",
+  "input_tokens": 4,
+  "output_tokens": 19,
+  "cache_read_tokens": 1685,
+  "cache_write_tokens": 56,
+  "reasoning_tokens": null,
+  "cost_usd": 3.374999999999998e-05,
+  "model_calls": 1,
+  "stop": "success"
+}

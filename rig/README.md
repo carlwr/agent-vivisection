@@ -62,7 +62,7 @@ rig start  "$s" --runner claude --model haiku --mcp myserver=/path/to/linux/myse
 
 - the contract — arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`
 - per-runner auth, models and caveats: `runners/<name>/README.md`
-- adding a runner: that dir plus the CLI install in `image/Dockerfile`
+- adding a runner: that dir, the CLI install in `image/Dockerfile`, fixtures for `test/adapters`
 
 ## usage.json
 
@@ -98,4 +98,7 @@ rig start "$s" --variant zsh ...
 
 ## Self-test
 
-`test/run`: the rig end to end in real containers, no model or credentials — a scripted runner; every trace record checked against its schema. Seconds; run after changing the rig.
+Run after changing the rig — seconds, no model or credentials:
+
+- `test/run`: the rig end to end in real containers — a scripted runner; every trace record checked against its schema
+- `test/adapters`: no docker — runner adapters against recorded turns (`test/fixtures/`) and a scripted API

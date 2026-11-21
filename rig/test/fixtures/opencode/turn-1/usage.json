@@ -1,0 +1,11 @@
+{
+  "model": "deepseek/deepseek-flash",
+  "input_tokens": 5910,
+  "output_tokens": 163,
+  "cache_read_tokens": 9088,
+  "cache_write_tokens": 0,
+  "reasoning_tokens": 75,
+  "cost_usd": 0.001011564,
+  "model_calls": 2,
+  "stop": "stop"
+}
