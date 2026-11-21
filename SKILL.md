@@ -51,7 +51,10 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 - tools: the target, plus any alternatives — CLIs and/or stdio MCP servers; Linux executables (the rig's containers run Linux)
 - environment: a rig image variant — man pages, extra packages, hidden commands, AUT shell (`rig/README.md`); trace in place what the AUT may use instead of the tools
 - runner(s): `rig/runners/*/`, or the in-process subagent (`subagent-runner.md`) — those with credentials at hand (Credentials below)
-- model per runner (cheapest first)
+- model per runner: the latest model of the chosen tier (cheapest first)
+  - tier names change across generations — match a tier by the provider's description and price
+  - recency: release dates, from the provider's full catalog — not id order or a truncated listing (listing commands: runner docs)
+  - an older model only for a stated reason (price, wall time, availability), given in the report
 - system prompt: the runner's own, or replaced for the session (`rig start --system-prompt`) — a framing input; hold it constant across compared runs
 - mode/modes
 - factors: the inputs above that vary across sessions, with their levels

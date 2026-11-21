@@ -19,7 +19,7 @@ Per orchestrator, supply: target binary (path + name); one runner; one model; on
 
 Cost discipline:
 
-- AUTs must use cheap models: claude → `haiku`; openai/codex/opencode → mini-tier ids (verify availability per host; the runner docs cover catalog quirks).
+- AUTs must use cheap models, the latest of their tier: claude → `haiku`; openai/codex/opencode → the fast/affordable tier (verify availability per host; the runner docs cover catalog quirks).
 - The driver agent itself uses whatever model the user picked for you.
 
 Each orchestrator returns its own report (findings, token usage, surfaced UX issues). Aggregate across orchestrators; surface cross-runner clusters separately from single-runner observations.
