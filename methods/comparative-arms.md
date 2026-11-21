@@ -1,6 +1,6 @@
 # Comparative arms
 
-Cross-cut for comparing the target CLI against an established alternative and a knowledge-only baseline on identical tasks. Orthogonal to the modes in SKILL.md — arms specify the tool surface; modes specify what the AUT is probed for.
+Cross-cut for comparing the target CLI against an established alternative and a knowledge-only baseline on identical items. Orthogonal to the modes in SKILL.md — arms specify the tool surface; modes specify what the AUT is probed for.
 
 ## When to use
 
@@ -10,7 +10,7 @@ Cross-cut for comparing the target CLI against an established alternative and a 
 
 ## The arms
 
-Same task, three loadouts (`rig start --tool` / `--mcp`):
+Same item, three loadouts (`rig start --tool` / `--mcp`):
 
 - **arm-1 knowledge-only** — no tools; turns run `--no-tools` (Pure-prediction below)
 - **arm-2 target** — only the target
@@ -20,22 +20,24 @@ The alternative may be another interface to the same data — e.g. an MCP server
 
 An arm's absent tools are simply not installed. A command the image itself provides stays reachable — hide it with an image variant (`rig/README.md`), or install a **refuse stub** under its name via `--tool`: a script printing `ERROR: '<name>' is not available in this experimental arm.` to stderr, exiting 127. The shim traces the attempts; absolute paths to the image's copy still bypass it — post-hoc cheat detection.
 
+Where the environment is itself a factor (a man page or an interpreter present or not), trace what the image provides in place — bare `--tool NAME` — so each arm's reach for it is counted rather than inferred from transcripts.
+
 ## Pure-prediction discipline (arm-1)
 
-Arm-1 must have **no shell-execution tool**: an AUT with a generic `bash` tool executes the task to compute the answer rather than predicting from priors — "knowledge" collapses into "knowledge + execution", erasing the comparative signal.
+Arm-1 must have **no shell-execution tool**: an AUT with a generic `bash` tool executes the item to compute the answer rather than predicting from priors — "knowledge" collapses into "knowledge + execution", erasing the comparative signal.
 
 - enforce: `rig turn --no-tools` where the runner supports it (runner docs); elsewhere forbid in the prompt
-- detect: transcript tool calls containing substrings of the task expression; flag such runs (e.g. `PASS_CHEAT`), not counted toward arm-1 success
+- detect: transcript tool calls containing substrings of the item's expression; flag such runs (e.g. `PASS_CHEAT`), not counted toward arm-1 success
 
-For synthesis tasks (write a one-liner), testing by execution is part of the task, not cheating; pure prediction applies to prediction-style tasks ("what does this print?").
+For synthesis items (write a one-liner), testing by execution is part of the item, not cheating; pure prediction applies to prediction items ("what does this print?").
 
 ## The knowledge-ceiling problem
 
-Strong-prior models solve most curated tasks from memory; an arm-1 pass rate of 90–100% leaves no correctness signal.
+Strong-prior models solve most curated items from memory; an arm-1 pass rate of 90–100% leaves no correctness signal.
 
-Calibrate before the full matrix: 10–15 candidate tasks across difficulty, 1–2 reps each on arm-1, one workhorse model, low reasoning effort. Tasks where arm-1 always passes are ceiling-hit. If most are:
+Calibrate in the pilot: 10–15 candidate items across difficulty, 1–2 reps each on arm-1, one workhorse model, low reasoning effort. Items where arm-1 always passes are ceiling-hit. If most are:
 
-1. **add genuinely obscure tasks** — risks artificiality; hard to find
+1. **harder items** — by shape, composition or a plausible wrong prior (`SKILL.md` §"Design"); obscure ones risk artificiality
 2. **use weaker models** — smaller / older / non-coding-focused models have weaker priors
 3. **pivot to token-efficiency** — even when knowledge passes, tool arms reveal per-arm cost
 
@@ -56,7 +58,7 @@ Why subtract: every model call re-sends the runner's overhead — system prompt,
 Report:
 
 - median Δ across runs per (model, arm) — the headline ratio
-- per-task Δ when the ratio varies a lot — usually one or two tasks dominate
+- per-item Δ when the ratio varies a lot — usually one or two items dominate
 
 ## Tool use_rate
 
@@ -69,7 +71,7 @@ Stronger-prior models often skip an unfamiliar tool — `use_rate=45%` on the ta
 
 ## Bucket taxonomy
 
-Per (model, task), aggregating reps:
+Per (model, item), aggregating reps:
 
 - **K** — knowledge passes → tool comparison has no signal
 - **T** — target-only solves (knowledge fails, alternative fails)
@@ -89,12 +91,13 @@ A reference with verbose output (man-page dumps, large JSON) can drain the AUT's
 
 A verbose reference is operationally harder to use within a budget than a precise one, even when both contain the answer.
 
-## Matrix sequencing — search before run
+## Matrix sequencing
 
-- **Phase S (search)** — one workhorse model; ~30–50 runs: which (task, cap) cells discriminate between arms
-- **Phase R (runs)** — replicate those cells across the model fleet, 2–3 reps each
+Batches and calibration: `SKILL.md` §"Design". Arm-specific:
 
-Skip Phase S when calibration shows ceiling-hit on every task — pivot directly to token-efficiency on the full matrix.
+- pilot arm-1 first — its pass rate is the ceiling check
+- keep items whose tool-arm rates, pooled, land mid-range — not those where the arms happened to differ
+- ceiling-hit on every item: pivot to token-efficiency on the full matrix
 
 ## Grader hygiene
 

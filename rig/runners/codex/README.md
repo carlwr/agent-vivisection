@@ -19,7 +19,7 @@ Cheap-fleet pick: the id described as fast/affordable. `usage.json` `.model`: th
 - its own set: a shell, plus wait, user-input and sub-agent tools
 - web search: off — a built-in tool `rig revoke` cannot reach; pass-through `-c web_search="live"` restores it
 - `--no-tools`: unsupported — an exam's question turn relies on `rig revoke`; the AUT keeps its shell
-- MCP servers: `-c mcp_servers.<name>.*` overrides from the rig's map
+- MCP servers: `-c mcp_servers.<name>.*` overrides from the rig's map; their tools reach the model as `mcp__<server>__<tool>` — the transcript records `server` and `tool` apart
 
 ## System prompt
 

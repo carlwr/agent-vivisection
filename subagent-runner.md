@@ -17,7 +17,7 @@ Shim on the host, by hand:
 
 ## Invocation
 
-Agent tool, `subagent_type: general-purpose` (or per orchestrator judgement). Pass the task/exam prompt via Agent `prompt`. A background subagent's final message arrives as a completion notification — wait for it; don't poll its transcript.
+Agent tool, `subagent_type: general-purpose` (or per orchestrator judgement). Pass the turn's prompt via Agent `prompt`. A background subagent's final message arrives as a completion notification — wait for it; don't poll its transcript.
 
 Each Bash tool call is a fresh subshell of the harness: env set in one call reaches neither later calls nor a subagent, and the Agent tool takes no env. Route it via the prompt:
 
@@ -68,6 +68,6 @@ None worth claiming: inherits parent context, tools, MCP, working tree — maint
 
 ## Caveats
 
-- subagent may decline tasks it interprets as adversarial; phrasing matters
+- subagent may decline prompts it interprets as adversarial; phrasing matters
 - subagent may volunteer information that biases later evaluation; orchestrator filters
 - do not instruct the subagent to "read this skill" — defeats the probe

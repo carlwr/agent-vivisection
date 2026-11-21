@@ -1,6 +1,6 @@
 ---
 name: agent-vivisection
-description: Find UX problems in a CLI by having agents-under-test use it; orchestrator observes via an out-of-band trace shim. Domain-agnostic; target binary and runner specified per session.
+description: Find UX problems in a CLI by having agents-under-test use it; orchestrator observes via an out-of-band trace shim. Domain-agnostic; target binary and runner specified per study.
 ---
 
 # agent-vivisection
@@ -16,33 +16,55 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 > Design posture:
 >
 > - CLI-agnostic and publishable on its own.
-> - Target binary, domain, and purpose are per-session inputs.
+> - Target binary, domain, and purpose are study inputs.
 > - Docs, examples, flags, and subcommands are AUT observations.
 > - Skill text, rig docs, and shim code describe probe mechanics; do not name a default target or project.
 > - `rig/` runs AUTs and knows sessions, turns, tools — never modes or domains; the skill composes modes from its primitives. It may move to its own repo.
 
-## Roles
+## Vocabulary
 
-- **orchestrator** — invokes skill; picks target + runner(s) + mode; runs probes, eval, synthesis
-- **AUT** (Agent-Under-Test) — separate agent via a runner; performs the selected mode
+- **orchestrator** — runs this skill: crafts, runs sessions, analyses, reports
+- **AUT** (agent-under-test) — an agent given the tools, driven by a runner; sees only its session
+- **runner** — the agent harness an AUT runs in: `rig/runners/*/`, or the subagent runner
+- **AUT config** — runner + model + runner flags; the **fleet**: a study's AUT configs
+- **target** — the CLI under probe; **alternative** — another interface compared against it (`methods/comparative-arms.md`)
+- **environment** — what the AUT finds besides its tools: a rig image variant
+- **study** — one use of this skill: inputs, sessions, report
+- **session** — one rig container plus one AUT conversation: one run; a **turn** — one prompt, continuing it
+- **mode** — what a session asks of the AUT (Modes)
+- **item** — a crafted unit a mode poses: a question, a task, a challenge
+- **craft** — write and choose items, prompts, grading
+- **factor** — an input varied across sessions: AUT config, environment, tools, item, budget
+  - **level** — one of its values; an **arm** — a level of the tools factor, e.g. target, alternative, none
+  - **cell** — one level per factor
+  - **replicate** — a cell's repeat
+- **outcome** — a per-session measure: a grade, tokens, calls, errors
+- **batch** — sessions run together; the orchestrator may re-craft between batches (Design)
+- **trace** — the out-of-band record of each tool call: CLIs via the shim, MCP via mcp-proxy
+- **budget** — tool calls allowed per tool and turn
+- **revoke** — remove a tool between turns: the rug-pull
+- **sanity probe** — a cheap run checking the setup before eval
+- **fault** — a sign a turn did not run as meant (`scripts/summarize`)
 
-## Per-session inputs
+## Study inputs
 
 - tools: the target, plus any alternatives — CLIs and/or stdio MCP servers; Linux executables (the rig's containers run Linux)
-- environment: a rig image variant — man pages, extra packages, hidden commands, AUT shell (`rig/README.md`)
-- runner(s): `rig/runners/*/`, or the in-process subagent (`subagent-runner.md`)
+- environment: a rig image variant — man pages, extra packages, hidden commands, AUT shell (`rig/README.md`); trace in place what the AUT may use instead of the tools
+- runner(s): `rig/runners/*/`, or the in-process subagent (`subagent-runner.md`) — those with credentials at hand (Credentials below)
 - model per runner (cheapest first)
 - system prompt: the runner's own, or replaced for the session (`rig start --system-prompt`) — a framing input; hold it constant across compared runs
 - mode/modes
+- factors: the inputs above that vary across sessions, with their levels
 
-## Canonical session shape
+## Study shape
 
 1. build/verify the target fresh, as a Linux build
+   - built in a container: output under the engine's shared folders, or `docker cp` it out — elsewhere it lands in the engine's VM
 2. image: `rig/rig build` — `rig start` says when it is missing; `--refresh` for newer agent CLIs
-3. per AUT run, one rig session in its own dir under a session root (e.g. `$TMPDIR/vivi-<id>/`) — usage: `rig/README.md`
+3. per run, one rig session in its own dir under a session root (e.g. `$TMPDIR/vivi-<id>/`), labelled with its levels (`rig start --label`) — usage: `rig/README.md`
 4. sanity probes; abort on fail
-5. eval selected mode/modes
-6. **post-eval: each turn meant to use the CLI — explore and task turns, not probes or a revoked turn — has `turn.json` `.invocations > 0` (CLI) or `.mcp_calls > 0` (MCP)** — else the AUT never reached it, or bypassed the shim (transcript shows which); no CLI-usage signal
+5. eval selected mode/modes — in batches, a pilot first (Design)
+6. **post-eval: each turn meant to use the CLI — not sanity probes or a turn after revoke — has `turn.json` `.by_tool[<CLI_NAME>] > 0` (CLI) or `.mcp_calls > 0` (MCP)** — else the AUT never reached it, or bypassed the shim (transcript shows which); no CLI-usage signal
 7. summarise (`scripts/summarize`); report
 
 ## Modes
@@ -75,7 +97,7 @@ Orchestrator **must not** feed:
 
 - CLI-surface ("which invocation lists X?"), not domain ("what does X do?")
 - 3–6 covering top-level shape + common flags
-- same set across AUTs in a session — cross-runner answers triangulate
+- same set across AUTs in a study — cross-runner answers triangulate
 - do **not** mention a "don't know" / abstain option — neither advertise it nor forbid it. AUTs under-evaluate their own knowledge under uncertainty and over-abstain when given the out, suppressing answers that would have been correct
 
 ### Orchestrator phasing
@@ -108,6 +130,51 @@ _exam_:
   1. turn: AUT explores the CLI without knowing why (no questions revealed)
   2. `rig revoke` the CLI, then a turn with the usage questions; AUT answers from context only
 - rug-pull strength: revoke removes the binary, or the MCP server; add `--no-tools` where the runner supports it (runner docs) — else the AUT keeps a shell. Subagent runner: soft (`subagent-runner.md`)
+- grading: ask for each answer as an exact invocation (CLI line; MCP: tool name plus JSON arguments), then run it against the real tool, offline (`rig exec`) — it runs, and its output holds what the question asked for
+  - MCP tool names come back as the client showed them: strip its prefix (runner docs)
+
+## Design
+
+Any mode, any factor.
+
+_Crafting_:
+
+- represent real use: weight items by how often a capability is needed, not evenly over the surface — 8 options need not get equal runs each
+- state the weighting in the report
+- vary a domain item's shape — what the AUT does with a domain artifact:
+  - produce: write one to a spec
+  - predict: say what a given one does or outputs
+  - repair: fix one failing its check
+  - review: flag its planted defects — clean controls catch over-flagging
+- the environment changes what a shape measures — with the domain's interpreter reachable:
+  - predict collapses to running it
+  - produce, repair: the tools compete with trial runs
+- difficulty from composition (common parts, combined) or a plausible wrong prior, not obscurity — obscure items over-sample rare needs and thinly documented corners
+- sources beyond invention: the domain's own test corpus (input -> expected output)
+  - mutated, outputs recomputed by the real implementation — no memorized answers
+  - scale; less author bias
+
+_Informative outcomes_:
+
+- a binary outcome near 0% or 100% separates little: across a factor's levels, (15, 5, 10, 1)% tells them apart worse than (75, 25, 50, 5)%
+- tune difficulty toward mid-range rates — via the item, its prompt, the budget, the environment
+  - judge by the rate pooled over the compared levels, never by the difference between them: items picked for a difference overstate it
+- calibration sessions pick items; fresh sessions measure them
+
+_Batches_:
+
+- several small batches, not one pre-made matrix: each batch's outcomes inform the next one's crafting and replicates
+- a pilot first — few replicates, every level: floor and ceiling items, faults, cost and wall time per session
+- replicates per AUT config by its cost and wall time: fewer for a costly or slow config, never capping the cheap, fast ones' n
+- then replicates where intervals are widest
+- comparisons pair identical inputs only — a re-crafted item is a new level (label it)
+- stopping rule fixed up front (n per cell, or an interval width) — stopping once p dips under a threshold overstates significance
+
+_Reading runs_:
+
+- read traces and transcripts — they show harness bugs and runs that never exercised the tools as meant; valid runs come first
+- what was read steers later crafting toward AUTs' seen strengths and weaknesses — acceptable; note it in the report
+- where neutrality matters: a subagent that has not seen the runs crafts
 
 ## Budget
 
@@ -120,7 +187,7 @@ Sizing:
 - few targeted probes: 10–15, room for the AUT to recover from dead-ends
 - large-scale cross-runner: 4–6, mostly a rate-limit / cost cap
 
-**Budget as signal** — tight caps force prioritization: what the AUT explores first, what it guesses. Cross-AUT divergence under tight caps surfaces what the CLI makes (un)discoverable. Vary the cap across AUTs in a session to amplify.
+**Budget as signal** — tight caps force prioritization: what the AUT explores first, what it guesses. Cross-AUT divergence under tight caps surfaces what the CLI makes (un)discoverable. Vary the cap across AUTs in a study to amplify.
 
 ## Anti-leak rules
 
@@ -128,7 +195,7 @@ Sizing:
 - AUT learns surface only via `--help`, error messages, trials etc.
 - rig AUTs see the container only — limits: `rig/README.md` "What the AUT sees"
 - subagent runners may not be isolatable; baseline leakage = documented variation
-- AUTs may write artifact files instead of returning inline (varies by system prompt + task framing) — when reporting, capture both `final.txt` and `turn-N/work/`
+- AUTs may write artifact files instead of returning inline (varies by system prompt + item framing) — when reporting, capture both `final.txt` and `turn-N/work/`
 - AUTs may inspect the PATH entry (`which`, `file`, `head`) and read the shim: probe mechanics leak, budget reset included
   - observation, not failure
   - `turn.json` `.probe_aware > 0` flags it (heuristic)
@@ -167,13 +234,14 @@ Per turn: `trace.jsonl` (CLI) and `mcp-trace.jsonl` (MCP). Their contract, for a
 - bodies (`stdin`/`stdout`/`stderr`) and `parent_cmd` are untruncated — bound what reaches context
 - `jq -r` un-escapes: raw control bytes / ANSI reach the consumer — strip before a terminal or grep (`tr -d '\000-\010\013-\037'`)
 
-`scripts/summarize SESSION...`: one JSONL record per turn — session, turn and usage data plus trace-derived signals, post-help invocations included (fields: its header). Aggregate across turns from there.
+`scripts/summarize SESSION...`: one JSONL record per turn (`--sessions`: per session) — session, labels, turn and usage data, faults, plus trace-derived signals per CLI, post-help invocations and output volume included (fields: its header). Aggregate across turns from there; check `faults` before counting a turn.
 
 Recipes — starting points, to adapt:
 
 ```sh
-# subcommand frequency: first non-flag arg after argv[0]
-jq -r 'select(.refused | not) | (.argv[1:] | map(select(startswith("-") | not)) | first) // "(none)"' \
+# subcommand frequency: first non-flag arg after argv[0], one CLI of the trace
+jq -r --arg cli "$cli" 'select((.refused | not) and .argv[0] == $cli)
+       | (.argv[1:] | map(select(startswith("-") | not)) | first) // "(none)"' \
   < "$trace" | sort | uniq -c | sort -rn
 
 # errors, stderr bounded
@@ -187,10 +255,12 @@ jq -r 'select(.dir == "c2s" and .msg.method? == "tools/call")
        | .msg.params.name + (if .refused then " (refused)" else "" end)' \
   < "$mcp_trace" | sort | uniq -c | sort -rn
 
-# across sessions, per runner and model: turns, median cache_miss — add an arm key to the grouping
-scripts/summarize "$root"/*/ | jq -s 'group_by([.runner, .model]) | map({
-  runner: .[0].runner, model: .[0].model, turns: length,
-  cache_miss: (map(.usage.cache_miss // empty) | sort | .[length / 2 | floor])})'
+# sessions per cell: AUT configs × labelled levels (label keys: the study's)
+scripts/summarize --sessions "$root"/*/ | scripts/tabulate - --by runner,model --cols labels.arm,labels.env
+
+# cost per AUT config: mean $ per session, median uncached input and wall time
+scripts/summarize --sessions --prices prices.json "$root"/*/ \
+  | scripts/tabulate - --by runner,model --mean priced_usd --median usage.cache_miss --median wall_s
 ```
 
 ## Orchestrator script hygiene
@@ -212,7 +282,20 @@ Orchestrator shapes. Surfaces:
 - token waste in `--help`
 - capabilities AUT guessed at (undiscoverable)
 - surface inconsistencies (X is flag here, positional there)
-- tokens per run and in total — `usage.json`, normalized across rig runners; subagent runners may not expose usage — plus any cost
+
+Tables, in every report (recipes: Trace and analysis):
+
+- **sessions per cell** — AUT configs × the other factors' levels, with totals; faulted sessions counted apart, by fault
+- **cost per AUT config** — $ per session (or per 1,000), per arm or mode; sessions per $1; median input tokens, total and uncached; median wall time; spend in total
+  - shows which configs are cheap for statistics — input to the next study's replicates
+  - prices: list, as of the study; a free-tier key costs $0 but caps requests
+  - `usage.json` is normalized across rig runners; subagent runners may not expose usage
+
+Numbers:
+
+- every rate, share or median with its n — `k/n` in the table, or a click away (a details view): "20%" may be 1/5 or 100/500
+- an interval or a test beside each claimed difference (`scripts/tabulate`)
+- design changes between batches
 
 ## Proposing CLI changes
 
@@ -231,7 +314,7 @@ When A/B testing a change:
 
 ## Continuity
 
-Each session self-contained. Artifact = committed CLI change, not transcript. Re-probe after a change.
+Each study self-contained. Artifact = committed CLI change, not transcript. Re-probe after a change.
 
 ## Files
 
@@ -242,7 +325,36 @@ Each file says what it is (script header, schema description, README).
 - `methods/comparative-arms.md`
 - `subagent-runner.md`
 
-## Security - rules
+Helpers — optional, for many sessions:
 
-- during work, be careful not to leak bare secrets (as e.g. stored in env. variables) into your own context, or shell history entries etc.: the env. variable _names_ are not sensitive, but their _values_ are
+- `scripts/batch`: planned rig sessions in parallel, resumable
+- `scripts/tabulate`: JSONL rows as tables — rates with n and interval, medians, pivots, paired comparisons
+
+## Credentials
+
+Before picking runners, find which API keys the orchestrator's shell env holds — by name only.
+
+Names vary: a provider's standard names, plus local conventions. E.g.:
+
+- Anthropic: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` (bearer token, not a key); locally e.g. `_ANTHROPIC_API_KEY`
+- OpenAI: `OPENAI_API_KEY`, `CODEX_API_KEY` (codex exec); locally e.g. `_OPENAI_API_KEY`
+- Gemini: `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` (AI SDK clients, e.g. opencode)
+- others alike — e.g. `DEEPSEEK_API_KEY`
+
+```sh
+# names only, never values
+python3 -c 'import os; print(*sorted(k for k in os.environ if "KEY" in k or "TOKEN" in k), sep="\n")'
+# one name: set or not
+[ -n "${OPENAI_API_KEY-}" ] && echo 'OPENAI_API_KEY: set'
+```
+
+- what each runner forwards, and in which form: its README
+- a key's tier: free tiers cap requests per day, per model, and a session spends tens of model calls — check before scaling a matrix; a capped key fails turns with zero model calls
+  - a success hides the tier; a one-token call to a model outside the free tier shows it — e.g. Gemini: 429 naming `free_tier` quota metrics
+- none found: ask the user — keys may sit in a file they name; source it within each shell block that uses them, never `cat`/`grep` it
+
+Rules:
+
+- never read a value into context, shell history or files — no `echo`, `env` dump, prefix or partial print; existence checks only
+- names are not sensitive; values are
 - hand a credential to the rig by reference — `NAME=$SOURCE_VAR rig/rig turn ...`, or exported within one shell block — never as a literal

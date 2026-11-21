@@ -18,7 +18,7 @@ docker run --rm -e DEEPSEEK_API_KEY aut-rig opencode models deepseek
 - its own set, incl. task/todo-style tools
 - pass-through `--tools LIST` (the adapter's): comma-separated built-in names as in transcript `tool_use` events, e.g. `bash`; keeps only those, plus the MCP servers' tools; unknown names pass silently
 - `--no-tools`: none
-- MCP servers: a config file outside the work dir, via `OPENCODE_CONFIG`
+- MCP servers: a config file outside the work dir, via `OPENCODE_CONFIG`; their tools appear as `<server>_<tool>`
 
 ## System prompt
 
