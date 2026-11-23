@@ -661,8 +661,9 @@ def start(args):
     session.save(sdir)
     net = (f"egress: {', '.join(egress['allow']) or 'none'}" if egress
            else "network: open")
+    names = [f"{n} (mcp)" if t.kind == "mcp" else n for n, t in tools.items()]
     print(f"session {sdir.path}: {args.runner} {info['version']}, "
-          f"tools: {', '.join(tools) or 'none'}; {net}")
+          f"tools: {', '.join(names) or 'none'}; {net}")
     return 0
 
 
@@ -881,8 +882,8 @@ def parser():
     add = turning.add_argument
     add("--prompt-file", type=Path, required=True, metavar="FILE")
     add("--max-invocations", type=int, default=0, metavar="N",
-        help="per tool and turn; past it, calls are refused "
-             "(default 0: no cap)")
+        help="per tool and turn, an MCP server's calls together; past it, "
+             "calls are refused (default 0: no cap)")
     add("--timeout", type=int, default=300, metavar="SECS",
         help="default 300")
     add("--no-tools", action="store_true",
