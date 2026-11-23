@@ -11,8 +11,9 @@ faults; and from the traces (refused calls left out):
     subcommands    {first non-flag arg: count}
     help_calls     calls with --help / -h, or a `help` subcommand
     errors         [{argv, stderr: its head}] of nonzero exits
-    post_help      argv after the first help call, help calls dropped
-    post_help_sub  {sub: argv of sub after its first help call}
+    post_help      command lines after the first help call, help calls
+                   dropped; shell-quoted (`put 'a b'`: one arg)
+    post_help_sub  {sub: command lines of sub after its first help call}
   mcp_tools      {tool: count}
   mcp_output_chars  text content of the tool results
 
@@ -36,6 +37,7 @@ help leaves little post-help signal.
 Usage: summarize [--prices FILE] [--sessions] SESSION_DIR... > out.jsonl
 """
 import json
+import shlex
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -68,7 +70,7 @@ class Call:
 
     @property
     def line(self):
-        return " ".join(self.argv)
+        return shlex.join(self.argv)
 
     @property
     def sub(self):
