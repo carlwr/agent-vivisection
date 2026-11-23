@@ -7,6 +7,7 @@ Orchestrator's Agent tool. Cheap, fast, in-process; useful for skill iteration b
 - skill development; smoke tests
 - baseline runs interpreted with leakage awareness
 - **not for evaluation** — subagent always inherits parent context (memory, project files, MCP); use rig runners for any eval the user cares about
+- CLI arms only: the Agent tool takes no MCP config — the subagent has the parent's servers
 
 ## Setup
 

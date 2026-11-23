@@ -58,6 +58,8 @@ Subtract the same-model knowledge baseline before comparing arms:
 
 Why subtract: every model call re-sends the runner's overhead — system prompt, tool schemas, injected context (`rig/README.md`) — and little of it varies per arm; unsubtracted, it dominates and the inter-arm difference looks small. A replaced system prompt and a leaner tool set shrink it: cheaper statistics runs, at a framing change all arms share.
 
+Provider prompt caches outlive a session: a same-prompt run within the cache's TTL reads cheaper, so the baseline moves between replicates (seen: one arm's `cache_miss` 522 → 4). Interleave arms within a batch, or space replicates past the TTL.
+
 Report:
 
 - median Δ across runs per (model, arm) — the headline ratio
@@ -117,6 +119,7 @@ Batches and calibration: `SKILL.md` §"Design". Arm-specific:
 
 ## Grader hygiene
 
+- parsing strict vs lenient (e.g. one layer of backticks or quotes stripped): AUTs wrap answers against instructions — fix the rule before grading, report both
 - emit JSONL from `jq -n --arg k "$v" '{...}'` or a script — not shell-interpolated JSON strings, fragile across quoting layers; zsh `echo` interprets backslash escapes (`print -r --`)
 - `usage.json` fields a runner doesn't report are `null`; default to 0 only where zero is true. Smoke each runner before scaling the matrix
 - a run that fails before grading may leave an error record without runner / arm fields — aggregators filter (`select(.runner != null)`)

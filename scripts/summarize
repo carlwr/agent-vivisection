@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Summarize rig sessions as JSONL, one record per turn: the session's runner,
-model, image, rig revision and labels; turn.json; usage.json plus cache_miss;
-faults; and from the traces (refused calls left out):
+model, image, rig revision and labels; turn.json; usage.json, cache_miss added
+(usage.cache_miss); faults; and from the traces (refused calls left out):
 
   cli            {CLI name (argv[0]): its calls' signals}, each
     calls          count

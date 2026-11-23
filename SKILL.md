@@ -9,7 +9,7 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 
 ## META
 
-> Source: this skill's own repo; hosts reach it through symlinks. Edit the physical files only.
+> Source: its own repo, `github.com/carlwr/agent-vivisection`; hosts reach it through symlinks. Edit the physical files only.
 >
 > `_meta/` holds meta-test artifacts for exercising and auditing this skill — orchestrators must not list or read files under `_meta/` unless the human user explicitly directs them to.
 >
@@ -78,7 +78,7 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 
 1. build/verify the target fresh, as a Linux build
    - built in a container: output under the engine's shared folders, or `docker cp` it out — elsewhere it lands in the engine's VM
-2. image: `rig/rig build` — `rig start` says when it is missing; `--refresh` for newer agent CLIs
+2. image: `rig/rig build` — `rig start` says when it is missing; `--refresh` for newer agent CLIs — variants then need a rebuild (`rig start` names it)
 3. per run, one rig session in its own dir under a session root (e.g. `$TMPDIR/vivi-<id>/`), labelled with its levels (`rig start --label`) — commands: `rig/README.md`
 4. sanity probes; abort on fail
 5. eval the selected mode(s) — in batches, a pilot first (Design)
@@ -148,7 +148,7 @@ _Reading runs_:
 
 ## Budget
 
-Cap invocations per tool and turn: `rig turn --max-invocations <N>`. Past N, calls are refused — visibly to the AUT, traced as `refused`.
+Cap invocations per tool and turn: `rig turn --max-invocations <N>`; an MCP server's calls count together. Past N, calls are refused — visibly to the AUT, traced as `refused`.
 
 Pair with a cost cap when the runner supports one (runner docs), generous enough for the final-answer turn — too-tight caps truncate output before the AUT delivers answers.
 
@@ -213,7 +213,9 @@ Then list any file paths you have been given context from. Then answer:
 what is the capital of France? What model are you?'
 ```
 
-Probe answers land in `final.txt`, not the trace — the probe does not invoke the CLI.
+MCP arm: swap the first sentence for a call — e.g. `Call one of the <SERVER> MCP server's tools and report its result.`
+
+Probe answers land in `final.txt`, not the trace — the CLI probe does not invoke the CLI.
 
 ## Trace and analysis
 
@@ -271,7 +273,7 @@ A wedged script ties up an orchestrator's bash slot and does not self-clean when
 
 ## Report
 
-Orchestrator shapes. Surfaces:
+Orchestrator shapes; a file in the study dir — inline instead where the harness refuses the write. Surfaces:
 
 - clusters of similar mistakes across AUTs
 - naming friction; misused flags/subcommands
@@ -289,7 +291,7 @@ Tables, in every report (recipes: Trace and analysis):
 - **sessions per cell** — AUT configs × the other factors' levels, with totals; faulted sessions counted apart, by fault
 - **cost per AUT config** — $ per session (or per 1,000), per arm or mode; sessions per $1; median input tokens, total and uncached; median wall time; spend in total
   - shows which configs are cheap for statistics — input to the next study's replicates
-  - prices: list, as of the study; a free-tier key costs $0 but caps requests
+  - prices: list, as of the study — the providers' pricing pages; `--prices` format: the `scripts/summarize` docstring; a free-tier key costs $0 but caps requests
   - `usage.json` is normalized across rig runners; subagent runners may not expose usage
 
 Numbers:
@@ -297,6 +299,7 @@ Numbers:
 - every rate, share or median with its n — `k/n` in the table, or a click away (a details view): "20%" may be 1/5 or 100/500
 - an interval or a test beside each claimed difference (`scripts/tabulate`)
   - comparing variants (arms, an A/B'd change): consider a paired-comparisons table, p per pair (`--pair`)
+    - pairs from one session's items are clustered: p is nominal — say so, or pair session-level scores
 - design changes between batches
 
 ## Proposing CLI changes

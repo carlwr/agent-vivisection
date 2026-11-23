@@ -28,6 +28,8 @@ docker run --rm -e OPENAI_API_KEY aut-rig sh -c \
 
 Cheap-fleet pick: the id described as fast/affordable. `usage.json` `.model`: the requested id — the stream carries none.
 
+Reasoning effort: pass-through `-c model_reasoning_effort=LEVEL`; the stream does not echo it.
+
 ## Tools
 
 - its own set: a shell, plus wait, user-input and sub-agent tools
