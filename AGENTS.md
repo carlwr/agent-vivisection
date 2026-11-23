@@ -9,6 +9,10 @@
 
 After editing Python: `dev/check`, then the self-tests — `DEVELOPMENT.md`, Checks.
 
+## Skill docs
+
+Before editing them: `DEVELOPMENT.md`, Skill docs.
+
 ## Git; commits
 
 If making commits:

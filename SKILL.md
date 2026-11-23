@@ -15,7 +15,7 @@ Agents-under-test (AUTs) use tools — CLIs, stdio MCP servers — in isolated s
 
 > Source: this repo, `github.com/carlwr/agent-vivisection`; a skills dir may reach it through a symlink — edit the physical files only.
 >
-> `_meta/` holds meta-test artifacts for exercising and auditing this skill — orchestrators must not list or read files under `_meta/` unless the human user explicitly directs them to.
+> Editing this skill: `DEVELOPMENT.md` first.
 >
 > Design posture:
 >

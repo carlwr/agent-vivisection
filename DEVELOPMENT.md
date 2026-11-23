@@ -2,6 +2,13 @@
 
 Python, stdlib only: no dependencies, runtime or dev.
 
+## Why Python, stdlib only
+
+- files are copied into containers and run as is: nothing to install or pin, on the host or in the image
+- the rig is OS plumbing — `flock`, `select` on stdin, tar, subcommand CLIs — all in Python's stdlib; Node lacks most, needing deps or workarounds
+- Node's non-blocking stdio: a hazard for a shim that must pass I/O through untouched
+- types don't decide it: checking needs a toolchain either way; dataclass records carry most of the benefit
+
 ## Python versions
 
 - host — `rig/rig`, `scripts/`, `rig/test/`: Python ≥3.11 (`pyproject.toml` `requires-python`)
@@ -28,3 +35,24 @@ uv run rig/test/run        # docker: the rig's image
 
 - `dev/check` finds extension-less scripts by their `python3` shebang; plain `ruff check` or `pyright` see only `*.py`
 - the self-tests: `rig/README.md`, Self-test
+- live — after rig changes (self-tests first), or to exercise the skill; spends API credit: agents ask first
+  - cheapest models; short items that still need the tool — not answerable from memory
+  - `--max-invocations` 3–5, plus the runner's spend cap where it has one (its README), else a short `--timeout`; cents in all
+  - `subagent-runner.md`: a first shake-down only — the rig runners exercise the skill
+  - the target's faults are study signal, not skill bugs: leave the target as is
+
+## Skill docs
+
+What an orchestrator reads — `SKILL.md`, `modes/`, `methods/`, `subagent-runner.md`, the READMEs:
+
+- the reader is a competent orchestrator: say what to achieve, not each step — absolute rules only where warranted
+- soften, don't sharpen — runners update every few days: none of their version pins, exact field paths, sizes or counts, verbatim errors; nothing leaning on a runner's or platform's accidental behaviour
+  - keep: recipes, gotchas, structural contrasts, load-bearing facts
+  - the rig's own records are its contract: name those exactly
+- a rule's why beside it: a later edit keeps what it understands
+- recipe or script:
+  - an orchestrator adapts a recipe as it goes; a script it runs as given — scripts need more robustness, and tests
+  - a script earns its upkeep once orchestrators would each reinvent the same analysis
+  - no fixed answer: weigh each case
+- standalone: no project the skill has served, no past study's target or its domain
+  - audit: `rg -i` the repo for their identifiers — package names, git remotes; derive them each time, never list them here
