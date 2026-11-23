@@ -29,7 +29,7 @@ Where the environment is itself a factor (a man page or an interpreter present o
 Arm-1 must have **no shell-execution tool**: an AUT with a generic `bash` tool executes the item to compute the answer rather than predicting from priors — "knowledge" collapses into "knowledge + execution", erasing the comparative signal.
 
 - enforce: `rig turn --no-tools` where the runner supports it (runner docs); elsewhere forbid in the prompt
-- detect: transcript tool calls containing substrings of the item's expression; flag such runs (e.g. `PASS_CHEAT`), not counted toward arm-1 success
+- detect: transcript tool calls containing substrings of the item's expression (`scripts/commands --grep`); flag such runs (e.g. `PASS_CHEAT`), not counted toward arm-1 success
 
 For synthesis items (write a one-liner), testing by execution is part of the item, not cheating; pure prediction applies to prediction items ("what does this print?").
 

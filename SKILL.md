@@ -224,6 +224,8 @@ Per turn: `trace.jsonl` (CLI) and `mcp-trace.jsonl` (MCP). Their contract, for a
 
 `scripts/summarize SESSION...`: one JSONL record per turn (`--sessions`: per session) — session, labels, turn and usage data, faults, plus trace-derived signals per CLI, post-help invocations and output volume included (fields: its header). Aggregate across turns from there; check `faults` before counting a turn.
 
+`scripts/commands SESSION...`: every shell command the AUT ran, from its transcripts — traced or not; `--grep REGEX` finds an AUT reaching for what its environment lacks (a removed command, a download).
+
 Recipes — starting points, to adapt:
 
 ```sh
