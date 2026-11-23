@@ -274,6 +274,11 @@ Orchestrator shapes. Surfaces:
 - capabilities AUT guessed at (undiscoverable)
 - surface inconsistencies (X is flag here, positional there)
 
+Provenance, in every report — the skill's revision:
+
+- rig sessions: `rig_revision` (`session.json`, summaries); several across the study → which sessions ran which
+- otherwise: `git describe --always --dirty` at the skill root
+
 Tables, in every report (recipes: Trace and analysis):
 
 - **sessions per cell** — AUT configs × the other factors' levels, with totals; faulted sessions counted apart, by fault

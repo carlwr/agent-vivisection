@@ -126,6 +126,9 @@ class Session:
     system_prompt: str | None  # replaces the runner's own
     turns: int = 0
     runner_version: str | None = None
+    # the rig checkout's `git describe`, a dirty tree's diff hash appended;
+    # None: not a git checkout
+    rig_revision: str | None = None
     # its credentials, as declared: a name, or a list of alternatives
     runner_env: list[str | list[str]] = field(default_factory=list)
     # the names forwarded, alternatives resolved on the first turn

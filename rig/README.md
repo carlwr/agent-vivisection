@@ -128,7 +128,7 @@ rig start "$s" --variant zsh ...
 ## Image
 
 - `image/Dockerfile`; agent CLI versions are build args, default latest
-- `session.json` records the image id and CLI version — pin those when comparing runs
+- `session.json` records the image id, CLI version and `rig_revision` (the checkout's `git describe`) — pin those when comparing runs
 
 ## Self-test
 

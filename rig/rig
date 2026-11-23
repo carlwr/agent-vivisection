@@ -11,6 +11,7 @@ runner's API hosts only, through an egress filter in a sidecar container.
 Requires: docker (any engine reachable via `docker`), Python 3.11+.
 """
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -578,6 +579,25 @@ def build_variant(args):
     return 0
 
 
+def revision():
+    """This checkout's `git describe --always --dirty`, a dirty tree's diff
+    hash appended; None outside a git checkout."""
+    def git(*args):
+        try:
+            p = subprocess.run(["git", "-C", RIG, *args], capture_output=True)
+        except OSError:  # no git
+            return None
+        return p.stdout if p.returncode == 0 else None
+    rev = git("describe", "--always", "--dirty")
+    if rev is None:
+        return None
+    rev = rev.decode().strip()
+    if rev.endswith("-dirty"):
+        diff = git("diff", "HEAD", "--binary") or b""
+        rev += "+" + hashlib.sha256(diff).hexdigest()[:12]
+    return rev
+
+
 def start(args):
     sdir = args.session
     adapter = find_adapter(args.runner)
@@ -607,7 +627,7 @@ def start(args):
         image=tag, image_id=image_id, variant=variant, tools=tools,
         files=files, env=env, settings=settings, labels=labels,
         system_prompt=system_prompt.read_text() if system_prompt else None,
-        egress=egress)
+        egress=egress, rig_revision=revision())
     session.save(sdir)  # from here on, `rig stop` cleans up
     try:
         net = []

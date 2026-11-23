@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Summarize rig sessions as JSONL, one record per turn: the session's runner,
-model, image and labels; turn.json; usage.json plus cache_miss; faults; and
-from the traces (refused calls left out):
+model, image, rig revision and labels; turn.json; usage.json plus cache_miss;
+faults; and from the traces (refused calls left out):
 
   cli            {CLI name (argv[0]): its calls' signals}, each
     calls          count
@@ -47,7 +47,7 @@ from session import SessionDir, read_json
 
 HELP_FLAGS = ("--help", "-h")
 IDENTITY = ("runner", "model", "image_id", "runner_version", "variant",
-            "labels")
+            "rig_revision", "labels")
 PRICED = ("input", "cache_read", "cache_write", "output")
 
 

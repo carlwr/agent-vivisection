@@ -122,8 +122,9 @@ def main(tmp):
     session = Session.load(s)
     check(session.runner_version == "self-test"
           and session.runner_env == [["RIG_TEST_SECRET", "RIG_TEST_ALT"]]
-          and session.labels == {"arm": "a", "rep": "1"},
-          "start: runner --info, labels recorded")
+          and session.labels == {"arm": "a", "rep": "1"}
+          and bool(session.rig_revision),
+          "start: runner --info, labels, rig revision recorded")
 
     t = turn(s, r"""
         print(json.dumps(CONTRACT))
