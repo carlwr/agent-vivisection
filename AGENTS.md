@@ -5,6 +5,10 @@
 - Agents may not edit `SECURITY.md`; tell the user and suggest updates.
 - Agents may not read from or list files under `.non-vcs/`, unless asked to explicitly by the user.
 
+## Python
+
+After editing Python: `dev/check`, then the self-tests — `DEVELOPMENT.md`, Checks.
+
 ## Git; commits
 
 If making commits:
