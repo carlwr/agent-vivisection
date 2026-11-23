@@ -88,7 +88,7 @@ Under a knowledge ceiling most cells are K; bucket-B carries "tool helped equall
 
 An eval of interfaces — which loadout gets the item done — ranks completion first, whatever a mode's own reading:
 
-- grade by execution: the answer in a delimited block, run against per-item tests in a no-network container holding the domain's interpreter; compare outputs, not answer strings
+- grade by execution: the answer in a delimited block, run against per-item tests in a no-network container holding the domain's interpreter, never on the host (`SKILL.md` §"Orchestrator script hygiene"); compare outputs, not answer strings
 - several tests per item: a hard-coded answer fails the second
 - select items by the pooled knowledge-arm rate, before any tool arm runs them
   - its wrong answers: one recurring answer marks a misconception, scattered answers ignorance — report which; a tool may fix the two unequally

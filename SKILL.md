@@ -256,6 +256,11 @@ scripts/summarize --sessions --prices prices.json "$root"/*/ \
 
 ## Orchestrator script hygiene
 
+**AUT output never executes on the host** — answers, work-dir files, scripts: untrusted, however benign they look. Seen: an answer's backticks, run in host zsh, launching a desktop app.
+
+- grading by execution: in a container — `rig exec` (throwaway, no network; `--variant` for the domain's interpreter, `--file` to pass answers in)
+- reading AUT output on the host is fine; running, `eval`ing or `source`ing it is not
+
 Orchestrator scripts run under **zsh** (default macOS harness). Past wedges:
 
 - `> file` runs `cat > file` (`NULLCMD=cat`) and blocks on inherited stdin — use `: > file`

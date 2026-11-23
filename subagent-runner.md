@@ -1,6 +1,6 @@
 # Runner: claude-subagent
 
-Orchestrator's Agent tool. Cheap, fast, in-process; useful for skill iteration but **leaky** — subagent inherits orchestrator project context. Runs on the host, not in the rig: the target is the host build.
+Orchestrator's Agent tool. Cheap, fast, in-process; useful for skill iteration but **leaky** — subagent inherits orchestrator project context. Runs on the host, not in the rig: the target is the host build, and the AUT's commands run on the host too — trusted targets only.
 
 ## When to use
 
