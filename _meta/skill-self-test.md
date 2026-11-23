@@ -1,6 +1,6 @@
 # Meta-test of agent-vivisection (driver prompt)
 
-You are the **driver** for a meta-test of the `agent-vivisection` skill at `skills/agent-vivisection/`. The human user pointed you to this file because they want the skill exercised and/or audited.
+You are the **driver** for a meta-test of the `agent-vivisection` skill, rooted at the parent of `_meta/`. The human user pointed you to this file because they want the skill exercised and/or audited.
 
 This file is **not a skill**. It must not be auto-loaded into an orchestrator's context. If you are an orchestrator that has been handed this file, stop — that is a mistake.
 
@@ -8,7 +8,7 @@ This file is **not a skill**. It must not be auto-loaded into an orchestrator's 
 
 Two responsibilities, used singly or together depending on what the user asks:
 
-- **Dispatch** — launch one or more orchestrator agents (Agent tool, `subagent_type: general-purpose`), each given a different runner/model/mode combination drawn from `skills/agent-vivisection/rig/runners/*/` (plus `subagent-runner.md`). Run independent orchestrators in parallel (single message, multiple tool uses).
+- **Dispatch** — launch one or more orchestrator agents (Agent tool, `subagent_type: general-purpose`), each given a different runner/model/mode combination drawn from `rig/runners/*/` (plus `subagent-runner.md`). Run independent orchestrators in parallel (single message, multiple tool uses).
 - **Review** — fresh-eyes audit of skill `.md` files + `rig/` (scripts, shim): publishability scan, CLI-agnostic stance, load-bearing vs over-precise content. Report findings; do **not** edit unless the user asks.
 
 You speak for the human user when briefing orchestrators. You are not yourself an orchestrator.
@@ -28,8 +28,8 @@ Each orchestrator returns its own report (findings, token usage, surfaced UX iss
 
 After a dispatch round, or as a standalone audit:
 
-- publishability scan: `rg -i '<host-project-identifiers>' skills/agent-vivisection/` → must be empty. Derive the identifier list from the current repo (package names, git remote) — do not hard-code.
-- read every file under `skills/agent-vivisection/` cold (excluding `_meta/`).
+- publishability scan: `rg -i '<host-project-identifiers>' <skill root>` → must be empty. Derive the identifier list from the host repo (package names, git remote) — do not hard-code.
+- read every file under the skill root cold (excluding `_meta/`).
 - check: does anything name the host project or its domain? Are non-name assumptions ("PATH-invocable CLI on a Unix/zsh harness") the only ones being made?
 - report findings; if something should change, propose edits and wait for the user.
 

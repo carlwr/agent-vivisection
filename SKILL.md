@@ -9,7 +9,7 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 
 ## META
 
-> Source: `$REPO_ROOT/skills/agent-vivisection/`; tool-specific roots reach it through symlinks (`scripts/list-repo-symlinks`). Edit the physical files only.
+> Source: this skill's own repo; hosts reach it through symlinks. Edit the physical files only.
 >
 > `_meta/` holds meta-test artifacts for exercising and auditing this skill — orchestrators must not list or read files under `_meta/` unless the human user explicitly directs them to.
 >
