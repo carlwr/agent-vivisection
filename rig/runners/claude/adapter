@@ -1,19 +1,31 @@
 #!/usr/bin/env python3
-"""rig runner adapter: Claude Code CLI, API-key auth."""
+"""rig runner adapter: Claude Code CLI. Auth: an API key, else a
+subscription's long-lived token (`claude setup-token`)."""
 import json
+import os
 import uuid
 from dataclasses import asdict
 
 import runner
 from runner import Usage, first, last, select
 
+KEY, TOKEN = "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"
+HOSTS = ["api.anthropic.com"]
+
 
 def command(turn):
     # --bare: no OAuth, hooks, CLAUDE.md discovery, auto-memory — on top of
-    # the container, whose disk holds nothing for them anyway.
+    # the container, whose disk holds nothing for them anyway. Bare mode
+    # never reads a subscription token: a token turn runs without it, the
+    # full default prompt and all — auto-memory still off.
     # --setting-sources and --strict-mcp-config: same, belt and braces.
     # --disable-slash-commands keeps bundled skills out of the AUT's prompt.
-    cmd = ["claude", "-p", "--bare", "--model", turn.model,
+    if os.environ.get(KEY):
+        bare = ["--bare"]
+    else:
+        bare = []
+        os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+    cmd = ["claude", "-p", *bare, "--model", turn.model,
            "--output-format", "stream-json", "--verbose",
            "--setting-sources", "", "--strict-mcp-config",
            "--disable-slash-commands",
@@ -63,5 +75,5 @@ def collect(events, turn):
 
 
 if __name__ == "__main__":
-    runner.main(["ANTHROPIC_API_KEY"], ["claude", "--version"], command,
-                collect)
+    runner.main([[KEY, TOKEN]], ["claude", "--version"], command, collect,
+                HOSTS)

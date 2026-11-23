@@ -3,6 +3,9 @@
 adapters' `collect` against recorded turns, and the deepseek adapter's agent
 loop against a scripted API.
 
+Also: each adapter's auth choice, and --info's credential names and API
+hosts.
+
 Fixtures: fixtures/<runner>/turn-N/, recorded turns as the rig copied them
 out — the transcript, and final.txt and usage.json as the adapter made them.
 Re-record after a runner's transcript format changes: a cheap 2-turn
@@ -12,6 +15,7 @@ and usage.json.
 
 Usage: adapters
 """
+import base64
 import importlib.machinery
 import importlib.util
 import io
@@ -20,6 +24,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import urllib.error
 from dataclasses import asdict
 from pathlib import Path
@@ -192,9 +197,83 @@ def deepseek(tmp):
           "a 400: not retried; stop api_error, exit 1")
 
 
+def plain_turn(tmp, model="m"):
+    out = TurnDir(tmp / "turn-1")
+    state = tmp / ".state"
+    for d in (out.path, state):
+        d.mkdir(parents=True, exist_ok=True)
+    return runner.Turn(model=model, prompt="p", out=out, state=state,
+                       timeout=60, cont=False, no_tools=False,
+                       system_prompt=None, mcp={}, extra=[])
+
+
+def info(env, hosts, model):
+    """--info's JSON, as `runner.receive` prints it."""
+    buf = io.StringIO()
+    argv = ["adapter", "--info", "--model", model]
+    with mock.patch.object(sys, "argv", argv), \
+            mock.patch.object(sys, "stdout", buf):
+        try:
+            runner.receive(env, "v", hosts)
+        except SystemExit:
+            pass
+    return json.loads(buf.getvalue())
+
+
+def jwt(exp):
+    body = json.dumps({"exp": exp}).encode()
+    return "h." + base64.urlsafe_b64encode(body).decode().rstrip("=") + ".s"
+
+
+def auth(tmp):
+    claude, codex, opencode = (adapter(n) for n in
+                               ("claude", "codex", "opencode"))
+    unset = {claude.KEY: "", claude.TOKEN: "", codex.KEY: "",
+             codex.LOGIN: "", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": ""}
+    with mock.patch.dict(os.environ, {**unset, claude.KEY: "k"}):
+        keyed = claude.command(plain_turn(tmp / "c1"))
+    with mock.patch.dict(os.environ, {**unset, claude.TOKEN: "t"}):
+        tokened = claude.command(plain_turn(tmp / "c2"))
+        memory = os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]
+    check("--bare" in keyed and "--bare" not in tokened and memory == "1",
+          "claude: an API key runs --bare; a token without, auto-memory off")
+
+    now = time.time()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", time.gmtime(now))
+    old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 8 * 86400))
+    fresh = {"last_refresh": stamp,
+             "tokens": {"access_token": jwt(now + 86400)}}
+    stale = [{**fresh, "last_refresh": old},
+             {**fresh, "tokens": {"access_token": jwt(now + 60)}}]
+    refused = 0
+    for doc in stale:
+        try:
+            codex.check_fresh(doc, 300)
+        except SystemExit:
+            refused += 1
+    home = tmp / "home"
+    home.mkdir()
+    login = json.dumps(fresh)
+    with mock.patch.dict(os.environ, {**unset, codex.LOGIN: login,
+                                      "HOME": str(home)}):
+        codex.login(plain_turn(tmp / "x1"))
+    written = home / ".codex/auth.json"
+    check(refused == 2 and written.read_text() == login
+          and written.stat().st_mode & 0o777 == 0o600,
+          "codex: a ChatGPT login copied in; one due for refresh refused")
+
+    shown = info([[claude.KEY, claude.TOKEN]], claude.HOSTS, "haiku")
+    routed = info([], opencode.hosts, "deepseek/deepseek-flash")
+    check(shown["env"] == [[claude.KEY, claude.TOKEN]]
+          and shown["hosts"] == ["api.anthropic.com"]
+          and routed["hosts"] == ["models.opencode.ai", "api.deepseek.com"],
+          "--info: credential alternatives; API hosts, by model")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rig-adapters-") as d:
         recorded(Path(d) / "recorded")
         deepseek(Path(d) / "deepseek")
+        auth(Path(d) / "auth")
     print(f"{len(fails)} failed" if fails else "all passed")
     sys.exit(1 if fails else 0)

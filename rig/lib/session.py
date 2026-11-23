@@ -32,6 +32,9 @@ class TurnDir:
         self.stderr = path / "stderr.txt"  # the agent CLI's
         self.trace = path / "trace.jsonl"  # one record per CLI invocation
         self.mcp_trace = path / "mcp-trace.jsonl"  # one per MCP message
+        # one per request to the egress filter: {t, method, host, port,
+        # allowed}; absent on an open network
+        self.egress = path / "egress.jsonl"
         self.work = path / "work"  # the AUT's work dir, after the turn
 
     @classmethod
@@ -123,7 +126,13 @@ class Session:
     system_prompt: str | None  # replaces the runner's own
     turns: int = 0
     runner_version: str | None = None
-    runner_env: list[str] = field(default_factory=list)  # its credentials
+    # its credentials, as declared: a name, or a list of alternatives
+    runner_env: list[str | list[str]] = field(default_factory=list)
+    # the names forwarded, alternatives resolved on the first turn
+    credentials: list[str] | None = None
+    # the egress filter: {network, proxy, allow: hosts, seen: log lines
+    # taken by earlier turns}; None: an open network
+    egress: dict | None = None
     stopped: bool = False
 
     @classmethod
@@ -156,6 +165,9 @@ class TurnStats:
     refused: int  # calls refused past the budget, CLI and MCP
     probe_aware: int  # transcript lines naming rig internals
     redacted: list[str]  # files a credential value was scrubbed from
+    # requests the egress filter refused, {host:port: count}; None: an open
+    # network
+    egress_denied: dict[str, int] | None = None
 
     def save(self, td: TurnDir) -> None:
         write_json(td.stats, asdict(self))

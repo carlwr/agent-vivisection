@@ -82,10 +82,10 @@ all meta-testing of the skill should:
 
 (This section is added as an exception.)
 
-rig runners vs. auth: API keys only, for now — subscription auth (Anthropic, OpenAI) is not wired into the rig
+rig runners vs. auth: API keys; subscription logins where a runner takes one (its README)
 
-- `claude`: Anthropic API key
-- `codex`: OpenAI API key
+- `claude`: Anthropic API key, or a subscription token
+- `codex`: OpenAI API key, or a ChatGPT login
 - `opencode`: the model provider's key, e.g. Deepseek's; free-tier `opencode/*` models need none, for mechanics smoke tests
 - `deepseek`: prepaid API key
 

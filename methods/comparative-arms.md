@@ -94,6 +94,7 @@ An eval of interfaces — which loadout gets the item done — ranks completion 
   - its wrong answers: one recurring answer marks a misconception, scattered answers ignorance — report which; a tool may fix the two unequally
 - an environment arm with no prompt hint (resource installed, never mentioned) separates "available" from "used": at a low use_rate it measures the knowledge arm
 - a hit cap, a round cap, a missing final: failures of the arm, reported apart
+- an arm without the interpreter: `--remove` it, not `--hide` — seen: a hidden copy run; attempts to fetch it (package mirrors, source hosts) are refused, counted in `egress_denied`
 - paired comparisons on (AUT config, item, replicate): `scripts/tabulate --pair`
 
 ## Round-budget exhaustion as a failure mode

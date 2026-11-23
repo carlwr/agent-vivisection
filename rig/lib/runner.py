@@ -67,10 +67,14 @@ def die(msg):
     sys.exit(2)
 
 
-def receive(env: list[str], version: list[str] | str) -> Turn:
+def receive(env: list[str | list[str]], version: list[str] | str,
+            hosts=()) -> Turn:
     """The turn, from the rig's arguments. With --info instead: print
-    {version, env} as JSON and exit — `env`: credential names for the rig to
-    forward; `version`: a string, or argv printing it."""
+    {version, env, hosts} as JSON and exit — `env`: credential names for the
+    rig to forward, an entry a name or a list of alternatives (the first set
+    is forwarded); `version`: a string, or argv printing it; `hosts`: the
+    API hosts the runner reaches, for the egress filter — a list, or a
+    function of the model (--info gets --model)."""
     p = argparse.ArgumentParser()
     p.add_argument("--info", action="store_true")
     for opt in ("--model", "--prompt-file", "--out-dir", "--mcp"):
@@ -83,7 +87,9 @@ def receive(env: list[str], version: list[str] | str) -> Turn:
     cut = argv.index("--") if "--" in argv else len(argv)
     args = p.parse_args(argv[:cut])
     if args.info:
-        print(json.dumps({"version": version_of(version), "env": env}))
+        reach = hosts(args.model or "") if callable(hosts) else hosts
+        print(json.dumps({"version": version_of(version), "env": env,
+                          "hosts": list(reach)}))
         sys.exit(0)
     if not (args.model and args.prompt_file and args.out_dir and args.mcp):
         die("--model, --prompt-file, --out-dir and --mcp are required")
@@ -162,9 +168,10 @@ def finish(turn: Turn, final: str | None, usage: Usage) -> None:
     write_json(turn.out.usage, asdict(usage))
 
 
-def main(env, version, command, collect):
-    """An adapter around an agent CLI. `env`, `version`: as for `receive`."""
-    turn = receive(env, version)
+def main(env, version, command, collect, hosts=()):
+    """An adapter around an agent CLI. `env`, `version`, `hosts`: as for
+    `receive`."""
+    turn = receive(env, version, hosts)
     rc = run(command(turn), turn)
     try:
         final, usage = collect(list(events(turn)), turn)

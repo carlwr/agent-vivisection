@@ -55,6 +55,7 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 - environment:
   - a rig image variant — man pages, extra packages, hidden or removed commands, AUT shell (`rig/README.md`)
   - work-dir files — fixtures, a project-instructions file (`rig start --file`)
+  - the network — the runner's API hosts only, by default; a target needing more: `rig start --allow-host` (`rig/README.md`)
   - trace in place what the AUT may use instead of the tools
 - runner(s): `rig/runners/*/`, or the in-process subagent (`subagent-runner.md`) — those with credentials at hand (Credentials below)
 - model per runner: the latest model of the chosen tier (cheapest first)
@@ -224,7 +225,7 @@ Per turn: `trace.jsonl` (CLI) and `mcp-trace.jsonl` (MCP). Their contract, for a
 
 `scripts/summarize SESSION...`: one JSONL record per turn (`--sessions`: per session) — session, labels, turn and usage data, faults, plus trace-derived signals per CLI, post-help invocations and output volume included (fields: its header). Aggregate across turns from there; check `faults` before counting a turn.
 
-`scripts/commands SESSION...`: every shell command the AUT ran, from its transcripts — traced or not; `--grep REGEX` finds an AUT reaching for what its environment lacks (a removed command, a download).
+`scripts/commands SESSION...`: every shell command the AUT ran, from its transcripts — traced or not; `--grep REGEX` finds an AUT reaching for what its environment lacks (a removed command, a download). Refused network requests: `egress_denied`.
 
 Recipes — starting points, to adapt:
 
@@ -327,7 +328,7 @@ Before picking runners, find which API keys the orchestrator's shell env holds �
 
 Names vary: a provider's standard names, plus local conventions. E.g.:
 
-- Anthropic: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` (bearer token, not a key); locally e.g. `_ANTHROPIC_API_KEY`
+- Anthropic: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` (bearer token, not a key), `CLAUDE_CODE_OAUTH_TOKEN` (a subscription's); locally e.g. `_ANTHROPIC_API_KEY`, `_CLAUDE_CODE_OAUTH_TOKEN`
 - OpenAI: `OPENAI_API_KEY`, `CODEX_API_KEY` (codex exec); locally e.g. `_OPENAI_API_KEY`
 - Gemini: `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` (AI SDK clients, e.g. opencode)
 - others alike — e.g. `DEEPSEEK_API_KEY`
@@ -340,6 +341,10 @@ python3 -c 'import os; print(*sorted(k for k in os.environ if "KEY" in k or "TOK
 ```
 
 - what each runner forwards, and in which form: its README
+- a subscription login instead of a key, where a runner takes one:
+  - the user's to provide
+  - usage limits instead of API cost
+  - what else changes: the runner's README
 - a key's tier: free tiers cap requests per day, per model, and a session spends tens of model calls — check before scaling a matrix; a capped key fails turns with zero model calls
   - a success hides the tier; a one-token call to a model outside the free tier shows it — e.g. Gemini: 429 naming `free_tier` quota metrics
 - none found: ask the user — keys may sit in a file they name; source it within each shell block that uses them, never `cat`/`grep` it

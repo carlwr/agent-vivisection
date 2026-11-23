@@ -1,6 +1,17 @@
 # Runner: claude
 
-Claude Code CLI (`claude -p --bare`), API-key auth: `ANTHROPIC_API_KEY`.
+Claude Code CLI (`claude -p`). Auth, the first set: `ANTHROPIC_API_KEY` (API billing), else `CLAUDE_CODE_OAUTH_TOKEN` (a Claude subscription).
+
+## Auth
+
+- API key: `--bare`
+- subscription token:
+  - made by `claude setup-token` where a browser is; valid a year
+  - it prints the token: run it in your own terminal, not through an agent
+  - bare mode never reads it: these turns run without `--bare`, the full default prompt (seen: ~4× the per-call input), auto-memory off
+  - a different AUT config — never mixed with key turns in one comparison
+  - the subscription's usage limits apply
+  - `cost_usd`: still reported, at API prices — not what the subscription charges
 
 ## Models
 
@@ -23,7 +34,7 @@ MCP servers: `--mcp-config` from the rig's map; their tools appear as `mcp__<ser
 
 ## System prompt
 
-- `--bare` already sends a near-empty default; `rig start --system-prompt` (as `--system-prompt-file`) changes framing, hardly cost
+- `--bare` (key turns) already sends a near-empty default; `rig start --system-prompt` (as `--system-prompt-file`) changes framing, hardly cost
 - the per-call floor is the tool schemas; `--no-tools` drops them
 
 ## Transcript
@@ -42,3 +53,8 @@ Cache reads grow with model calls: each re-reads the prefix — tool schemas, co
 - concurrency is capped per key, by its tier — seen: HTTP 429 at a few concurrent turns
 - such a turn exits 1, `final.txt` holding the API error, with no rig fault — check both before counting a turn
 - batch at a low `-j` (seen fine: 2)
+
+## Network
+
+- hosts: the API's
+- seen refused, harmless: a telemetry host

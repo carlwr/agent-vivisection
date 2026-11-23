@@ -5,7 +5,8 @@ A session is one container plus one AUT conversation; each turn continues it.
 Tools under test are copied in, traced (CLIs by the shim, MCP servers by
 mcp-proxy), and can be revoked between turns. Files are copied in and out,
 never bind-mounted: no host path is visible inside, and session dirs work
-wherever the docker engine's shared folders end.
+wherever the docker engine's shared folders end. The network: HTTPS to the
+runner's API hosts only, through an egress filter in a sidecar container.
 
 Requires: docker (any engine reachable via `docker`), Python 3.11+.
 """
@@ -50,6 +51,7 @@ TURN_ENV = STATE / "turn.env"
 MCP_MAP = STATE / "mcp.json"
 PROMPT = STATE / "prompt.txt"
 SYSTEM_PROMPT = STATE / "system-prompt.txt"
+EGRESS_LOG = PurePosixPath("/tmp/egress.jsonl")  # in the egress sidecar
 BIN = PurePosixPath("/usr/local/bin")  # where the AUT finds a CLI
 WORK = PurePosixPath("/home/user/work")  # the AUT's work dir
 # the rig's python survives a variant hiding python3; -E -s: the AUT's env
@@ -67,6 +69,16 @@ export VIVI_NAME={name} VIVI_REAL_BIN={real}
 . {turn_env}
 exec {py} {shim} "$@"
 """
+
+# The egress filter, as the AUT's container reaches it: proxy env for the
+# agent CLI and the AUT's commands alike — the internal network gives
+# nothing else a route out.
+EGRESS_HOST, EGRESS_PORT = "egress", 3128
+EGRESS_URL = f"http://{EGRESS_HOST}:{EGRESS_PORT}"
+PROXY_ENV = {**dict.fromkeys(("HTTPS_PROXY", "https_proxy", "HTTP_PROXY",
+                              "http_proxy"), EGRESS_URL),
+             **dict.fromkeys(("NO_PROXY", "no_proxy"), "localhost,127.0.0.1")}
+AUT_HOST = "aut"  # the AUT container's name on the session network
 
 # an AUT that read its wrapper, the shim or the rig's files leaves their
 # internals in its transcript
@@ -384,13 +396,51 @@ def session_files(adapter, system_prompt, tools):
 
 # --- turns ---
 
-def credentials(names, runner):
-    """The forwarded credentials' values; all must be set."""
-    missing = [name for name in names if not os.environ.get(name)]
+def chosen(declared):
+    """The runner's credential names for this turn: per entry, the name, or
+    of a list of alternatives the first set (none set: the first, which
+    `credentials` then reports)."""
+    def pick(entry):
+        if isinstance(entry, str):
+            return entry
+        return next((n for n in entry if os.environ.get(n)), entry[0])
+
+    return [pick(entry) for entry in declared]
+
+
+def credentials(names, runner, declared=()):
+    """The forwarded credentials' values, to redact; all must be set. A
+    value that is a JSON document adds its longer strings: a file's tokens,
+    which an AUT that reads the file prints apart."""
+    alts = {e[0]: e for e in declared if not isinstance(e, str)}
+    missing = [" or ".join(alts.get(n, [n])) for n in names
+               if not os.environ.get(n)]
     if missing:
         raise RigError(f"not set (forwarded to the {runner} runner): "
                        f"{', '.join(missing)}")
-    return [os.environ[name].encode() for name in names]
+    secrets = []
+    for name in names:
+        value = os.environ[name]
+        secrets.append(value.encode())
+        secrets += [s.encode() for s in json_strings(value) if len(s) >= 16]
+    return secrets
+
+
+def json_strings(text):
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return []
+    found, todo = [], [doc]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, str):
+            found.append(x)
+        elif isinstance(x, dict):
+            todo += x.values()
+        elif isinstance(x, list):
+            todo += x
+    return found
 
 
 def mcp_map(session, out, cap):
@@ -435,6 +485,26 @@ def run_adapter(session, out, names, args):
     cmd += ["--", *args.extra]
     return subprocess.run(list(map(str, cmd)),
                           stdin=subprocess.DEVNULL).returncode
+
+
+def egress_out(session, dst):
+    """The turn's egress records — the sidecar's log past what earlier turns
+    took — into the turn dir; the denied hosts, counted. None: the session
+    has no filter, or its sidecar is gone (`turn` then fails, the turn
+    recorded)."""
+    egress = session.egress
+    if egress is None:
+        return None
+    log = docker("exec", egress["proxy"], "cat", EGRESS_LOG, check=False)
+    if log is None:
+        return None
+    lines = log.splitlines()
+    new = lines[egress["seen"]:]
+    egress["seen"] = len(lines)
+    dst.egress.write_text("".join(line + "\n" for line in new))
+    records = [json.loads(line) for line in new]
+    return dict(Counter(f"{r['host']}:{r['port']}" for r in records
+                        if not r["allowed"]))
 
 
 def copy_out(session, out, dst, prompt):
@@ -528,15 +598,25 @@ def start(args):
             check_binary(Path(tool.source), arch)
 
     sdir.path.mkdir(parents=True, exist_ok=True)
+    container = container_name(sdir)
+    egress = None if args.open_network else {
+        "network": f"{container}-net", "proxy": f"{container}-egress",
+        "allow": [], "seen": 0}
     session = Session(
-        container=container_name(sdir), runner=args.runner, model=args.model,
+        container=container, runner=args.runner, model=args.model,
         image=tag, image_id=image_id, variant=variant, tools=tools,
         files=files, env=env, settings=settings, labels=labels,
-        system_prompt=system_prompt.read_text() if system_prompt else None)
-    docker("run", "-d", "--init", "--name", session.container,
-           *flags("-e", assignments(settings)), tag, "sleep", "infinity")
+        system_prompt=system_prompt.read_text() if system_prompt else None,
+        egress=egress)
     session.save(sdir)  # from here on, `rig stop` cleans up
     try:
+        net = []
+        if egress:  # internal: no route out but the sidecar
+            docker("network", "create", "--internal", egress["network"])
+            net = ["--network", egress["network"], "--network-alias",
+                   AUT_HOST, *flags("-e", assignments(PROXY_ENV))]
+        docker("run", "-d", "--init", "--name", session.container, *net,
+               *flags("-e", assignments(settings)), tag, "sleep", "infinity")
         resolve_image_tools(session.container, tools)
         put(session.container,
             session_files(adapter, system_prompt, tools))
@@ -547,16 +627,36 @@ def start(args):
             raise RigError("image tools found before their wrapper on PATH: "
                            + ", ".join(lost))
         info = json.loads(docker("exec", session.container, *PY,
-                                 LIB / "adapter", "--info"))
+                                 LIB / "adapter", "--info", "--model",
+                                 args.model))
+        session.runner_version = info["version"]
+        session.runner_env = info["env"]
+        if egress:
+            egress["allow"] = list(dict.fromkeys(
+                [*info.get("hosts", []), *args.allow_host]))
+            start_egress(egress)
     except BaseException:
         stop(args)
         raise
-    session.runner_version = info["version"]
-    session.runner_env = info["env"]
     session.save(sdir)
+    net = (f"egress: {', '.join(egress['allow']) or 'none'}" if egress
+           else "network: open")
     print(f"session {sdir.path}: {args.runner} {info['version']}, "
-          f"tools: {', '.join(tools) or 'none'}")
+          f"tools: {', '.join(tools) or 'none'}; {net}")
     return 0
+
+
+def start_egress(egress):
+    """The egress sidecar: the filter, on the default network and the
+    session's — the AUT reaches it by name."""
+    proxy = egress["proxy"]
+    docker("create", "--init", "--name", proxy, BASE, *PY,
+           LIB / "egress", "--port", EGRESS_PORT, "--log", EGRESS_LOG,
+           *flags("--allow", egress["allow"]))
+    put(proxy, {LIB / "egress": ((RIG / "lib/egress").read_bytes(), 0o755)})
+    docker("network", "connect", "--alias", EGRESS_HOST, egress["network"],
+           proxy)
+    docker("start", proxy)
 
 
 def turn(args):
@@ -568,9 +668,17 @@ def turn(args):
     out, dst = TurnDir.of(OUT, n), sdir.turn(n)
     if dst.path.exists():
         raise RigError(f"{dst.path} exists")
-    # credentials: runner-declared, plus the session's --env
-    names = session.runner_env + session.env
-    secrets = credentials(names, session.runner)
+    # credentials: runner-declared, plus the session's --env; alternatives
+    # resolve on the first turn and hold for the session
+    picked = chosen(session.runner_env)
+    if session.credentials is None:
+        session.credentials = picked
+    elif picked != session.credentials:
+        raise RigError("credentials differ from the session's first turn: "
+                       f"{', '.join(picked)} vs "
+                       f"{', '.join(session.credentials)}")
+    names = session.credentials + session.env
+    secrets = credentials(names, session.runner, session.runner_env)
     stage(session, out, args)
 
     t0 = time.monotonic()
@@ -578,6 +686,7 @@ def turn(args):
     wall = time.monotonic() - t0
 
     copy_out(session, out, dst, args.prompt_file)
+    denied = egress_out(session, dst)
     redacted = redact(dst, secrets)
     trace = tracelog.read(dst.trace)
     calls = tracelog.tool_calls(tracelog.read(dst.mcp_trace))
@@ -588,13 +697,19 @@ def turn(args):
         by_tool=dict(Counter(r["argv"][0] for r in tracelog.ran(trace))),
         mcp_calls=len(tracelog.ran(calls)),
         refused=len(tracelog.refused(trace + calls)),
-        probe_aware=probe_aware(dst), redacted=redacted)
+        probe_aware=probe_aware(dst), redacted=redacted,
+        egress_denied=denied)
     stats.save(dst)
     session.turns = n
     session.save(sdir)
+    blocked = ", egress denied: " + ", ".join(
+        f"{h} x{c}" for h, c in denied.items()) if denied else ""
     print(f"turn {n}: exit {rc}, {wall:.0f}s, "
           f"{stats.invocations} CLI invocations, {stats.mcp_calls} MCP calls, "
-          f"{stats.refused} refused -> {dst.path}")
+          f"{stats.refused} refused{blocked} -> {dst.path}")
+    if session.egress and denied is None:
+        raise RigError(f"egress sidecar {session.egress['proxy']} is gone: "
+                       "no egress log for this turn")
     return rc
 
 
@@ -623,6 +738,9 @@ def stop(args):
                    if not line[2:].startswith(str(ROOT))]
         sdir.fs_diff.write_text("".join(line + "\n" for line in changed))
         docker("rm", "-f", session.container)
+    if session.egress:  # each may be missing: a start that failed early
+        docker("rm", "-f", session.egress["proxy"], check=False)
+        docker("network", "rm", session.egress["network"], check=False)
     session.stopped = True
     session.save(sdir)
     return 0
@@ -671,7 +789,11 @@ def gc(args):
     ids = out.split()
     if ids:
         docker("rm", "-f", *ids)
-    print(f"removed {len(ids)} container(s)")
+    nets = docker("network", "ls", "-q", "--filter",
+                  f"name=^{CONTAINER_PREFIX}").split()
+    if nets:
+        docker("network", "rm", *nets)
+    print(f"removed {len(ids)} container(s), {len(nets)} network(s)")
     return 0
 
 
@@ -728,6 +850,12 @@ def parser():
              "reaches the container")
     add("--system-prompt", type=Path, metavar="FILE",
         help="replaces the runner's own system prompt, for the whole session")
+    add("--allow-host", action="append", default=[], metavar="HOST",
+        help="reachable over HTTPS beyond the runner's API hosts; "
+             "`.example.com`: the domain and its subdomains; `*`: any, "
+             "still logged")
+    add("--open-network", action="store_true",
+        help="no egress filter: the engine's network, unlogged")
 
     turning = options()
     add = turning.add_argument
@@ -770,7 +898,8 @@ def parser():
                    "untraced (MCP servers via mcp-call); no agent, no "
                    "network — e.g. to replay an AUT's answer; -- CMD",
             [tooling])
-    command(gc, "remove all session and exec containers")
+    command(gc, "remove all session and exec containers, and session "
+                "networks")
     return p
 
 

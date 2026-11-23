@@ -1,6 +1,20 @@
 # Runner: codex
 
-OpenAI Codex CLI (`codex exec`), API-key auth: `OPENAI_API_KEY`, logged in on the first turn.
+OpenAI Codex CLI (`codex exec`). Auth, the first set: `OPENAI_API_KEY` (API billing), logged in on the first turn; else `CODEX_AUTH_JSON`: a ChatGPT login's `auth.json`, its contents.
+
+## Auth
+
+- a ChatGPT login, by reference: `CODEX_AUTH_JSON="$(<DIR/auth.json)" rig turn ...`
+- one for the rig, apart from your own — codex's docs advise against one `auth.json` on several machines at once:
+
+  ```sh
+  mkdir -p DIR && CODEX_HOME=DIR codex login -c cli_auth_credentials_store='"file"'
+  ```
+
+- codex refreshes a login older than about 8 days, rotating its tokens: in a container, unseen by the copy outside and by other sessions' copies
+  - the adapter refuses a login refreshed over 7 days ago, or whose access token expires within the turn — log in again, pass the new file
+- models: the ChatGPT plan's catalog — seen: the cheap tier available
+- the plan's usage limits apply
 
 ## Models
 
@@ -34,3 +48,9 @@ Cheap-fleet pick: the id described as fast/affordable. `usage.json` `.model`: th
 - stderr carries informational notices; ignore for structured signal
 - `usage.json`: `model_calls` and `cost_usd` not reported; `stop` is the last turn event's type
 - usage: reported as the thread's running totals — on a resumed turn the adapter subtracts the previous turn's (kept in the state dir)
+
+## Network
+
+- hosts: the API's, and ChatGPT's — a ChatGPT login's turns and refreshes
+- ChatGPT's model list, with an API key too: refused, codex retries for seconds
+- seen refused, harmless: the GitHub API; OpenAI content CDNs (ChatGPT login)

@@ -12,6 +12,22 @@ import runner
 from runner import Usage, dig, first, last, select, total
 
 
+# API hosts by provider, for the egress filter: the model's `provider/`
+# prefix; another provider's: `rig start --allow-host`. The model catalog
+# is fetched on every run.
+PROVIDER_HOSTS = {"deepseek": "api.deepseek.com",
+                  "anthropic": "api.anthropic.com",
+                  "openai": "api.openai.com",
+                  "google": "generativelanguage.googleapis.com",
+                  "opencode": "opencode.ai"}
+CATALOG = "models.opencode.ai"
+
+
+def hosts(model):
+    provider = model.partition("/")[0]
+    return [CATALOG, *filter(None, [PROVIDER_HOSTS.get(provider)])]
+
+
 def session(turn):
     return turn.state / "opencode-session"
 
@@ -74,4 +90,4 @@ def collect(events, turn):
 
 
 if __name__ == "__main__":
-    runner.main([], ["opencode", "--version"], command, collect)
+    runner.main([], ["opencode", "--version"], command, collect, hosts)

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Rig self-test, offline: a scripted runner (no model, no API key) drives the
 shim, mcp-proxy, budgets under concurrency, revoke, --no-tools, timeout,
-redaction, work-dir seeds and copy-out in real containers, and checks every
-trace record against its schema. Needs docker and the base image.
+redaction, credential alternatives, the egress filter, work-dir seeds and
+copy-out in real containers, and checks every trace record against its
+schema. Needs docker and the base image.
 
 Usage: run [--keep DIR]   (keeps the session dirs, e.g. for a look)
 """
@@ -69,9 +70,12 @@ def check(ok, what):
         print(f"     last rig stderr: {last_stderr.strip()}")
 
 
-def rig(*args, input=None):
+def rig(*args, input=None, env=None):
+    """`env`: overrides of the test's env; None values unset."""
     global last_stderr
-    env = {**os.environ, "RIG_TEST_SECRET": SECRET, "RIG_TEST_EXTRA": EXTRA}
+    env = {**os.environ, "RIG_TEST_SECRET": SECRET, "RIG_TEST_EXTRA": EXTRA,
+           **(env or {})}
+    env = {k: v for k, v in env.items() if v is not None}
     p = subprocess.run([str(T.parent / "rig"), *map(str, args)], input=input,
                        capture_output=True, text=True, env=env)
     last_stderr = p.stderr
@@ -94,11 +98,11 @@ class Turned:
 
 
 def main(tmp):
-    def turn(s, code, *opts):
+    def turn(s, code, *opts, env=None):
         """A turn whose prompt is Python, for the test adapter."""
         prompt = tmp / "prompt.py"
         prompt.write_text(textwrap.dedent(code))
-        r = rig("turn", s.path, "--prompt-file", prompt, *opts)
+        r = rig("turn", s.path, "--prompt-file", prompt, *opts, env=env)
         td = s.turn(Session.load(s).turns)
         return Turned(r.returncode, td, read_json(td.stats), trace(td.trace),
                       td.final.read_text())
@@ -117,7 +121,7 @@ def main(tmp):
         return
     session = Session.load(s)
     check(session.runner_version == "self-test"
-          and session.runner_env == ["RIG_TEST_SECRET"]
+          and session.runner_env == [["RIG_TEST_SECRET", "RIG_TEST_ALT"]]
           and session.labels == {"arm": "a", "rep": "1"},
           "start: runner --info, labels recorded")
 
@@ -217,6 +221,8 @@ def main(tmp):
 
     image_tools(tmp, base, turn)
     work_files(tmp, base, turn)
+    egress(tmp, base, turn)
+    alternatives(tmp, base, turn)
     exec_cmd()
     refusals(tmp, base, s2)
     schemas(tmp)
@@ -293,6 +299,112 @@ def work_files(tmp, base, turn):
             "cat docs/AGENTS.md; stat -c %U a.txt; touch new && echo w")
     check(r.returncode == 0 and r.stdout.split() == ["NOTE", "user", "w"],
           "exec: --file seeds, AUT-owned")
+
+
+def egress(tmp, base, turn):
+    """The egress filter: HTTPS tunnels to allowed hosts only, plain HTTP
+    and other hosts refused, no route around it; each turn's requests
+    logged; the sidecar and network gone at stop. --open-network: none."""
+    s = SessionDir(tmp / "s5")
+    r = rig("start", s.path, *base, "--allow-host", "aut")
+    check(r.returncode == 0, "start: egress filter")
+    if r.returncode:
+        return
+    session = Session.load(s)
+    check(session.egress["allow"] == ["aut"], "session.json: allowed hosts")
+    t = turn(s, r"""
+        import time
+        srv = subprocess.Popen(["/opt/rig/bin/python3", "-m", "http.server",
+                                "8000"], cwd="/tmp",
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+        code = "000"
+        for _ in range(50):  # the server's start
+            code = sh("curl -s -p -o /dev/null -w '%{http_code}' "
+                      "http://aut:8000/")
+            if code == "200":
+                break
+            time.sleep(0.1)
+        print("tunnel", code)
+        print("denied", sh("curl -s -o /dev/null -w '%{http_code} ' "
+                           "https://example.com/; echo rc=$?").split())
+        print("plain", sh("curl -s http://aut:8000/"))
+        print("bypass", sh("curl -s --noproxy '*' -m 3 -o /dev/null "
+                           "http://1.1.1.1/; echo $?").strip())
+        srv.terminate()
+    """)
+    lines = t.final.splitlines()
+    bypass = next(x for x in lines if x.startswith("bypass")).split()[1]
+    check("tunnel 200" in lines
+          and "denied ['000', 'rc=56']" in lines
+          and any("only HTTPS (CONNECT)" in x for x in lines)
+          and bypass != "0", "tunnel to an allowed host; others refused; "
+                             "no route around the filter")
+    log = [json.loads(x) for x in t.dir.egress.read_text().splitlines()]
+    check(log and {(x["host"], x["port"], x["allowed"]) for x in log}
+          == {("aut", 8000, True), ("example.com", 443, False),
+              ("aut", 8000, False)}
+          and t.stats["egress_denied"] == {"example.com:443": 1,
+                                           "aut:8000": 1},
+          "egress.jsonl and turn.json egress_denied")
+    t = turn(s, 'print(sh("curl -s https://example.org/"))')
+    check(len(t.dir.egress.read_text().splitlines()) == 1
+          and t.stats["egress_denied"] == {"example.org:443": 1},
+          "egress: each turn's own requests")
+    rig("stop", s.path)
+    gone = subprocess.run(["docker", "network", "inspect",
+                           session.egress["network"]], capture_output=True)
+    left = subprocess.run(["docker", "ps", "-aq", "--filter",
+                           f"name={session.egress['proxy']}"],
+                          capture_output=True, text=True).stdout
+    check(gone.returncode != 0 and not left.strip(),
+          "stop: sidecar and network removed")
+
+    s = SessionDir(tmp / "s6")
+    prompt = tmp / "open.py"
+    prompt.write_text('print(sh("ls /sys/class/net; '
+                      'echo proxy=$HTTPS_PROXY"))')
+    r = rig("run", s.path, *base, "--open-network", "--prompt-file", prompt)
+    td = s.turn(1)
+    check(r.returncode == 0 and Session.load(s).egress is None
+          and "eth0" in td.final.read_text()
+          and "proxy=\n" in td.final.read_text()
+          and read_json(td.stats)["egress_denied"] is None
+          and not td.egress.exists(), "--open-network: no filter, no log")
+
+
+def alternatives(tmp, base, turn):
+    """A runner's credential alternatives: the first set is forwarded, and
+    holds for the session; a JSON value's longer strings are redacted."""
+    s = SessionDir(tmp / "s7")
+    r = rig("start", s.path, *base)
+    check(r.returncode == 0, "start: credential alternatives")
+    if r.returncode:
+        return
+    leaf = "json-leaf-secret-0451"
+    alt = {"RIG_TEST_SECRET": None,
+           "RIG_TEST_ALT": json.dumps({"tokens": {"a": leaf}})}
+    t = turn(s, r"""
+        print(json.loads(os.environ["RIG_TEST_ALT"])["tokens"]["a"])
+        print(os.environ.get("RIG_TEST_SECRET"))
+    """, env=alt)
+    check(t.rc == 0 and leaf not in t.final
+          and t.final.split() == ["[redacted]", "None"]
+          and Session.load(s).credentials == ["RIG_TEST_ALT"],
+          "the set alternative forwarded; a JSON value's strings redacted")
+    prompt = tmp / "noop.py"
+    prompt.write_text("print(1)")
+    r = rig("turn", s.path, "--prompt-file", prompt)
+    check(r.returncode != 0 and "differ from the session's first turn"
+          in r.stderr, "turn refuses: credentials changed mid-session")
+    rig("stop", s.path)
+    s = SessionDir(tmp / "s8")
+    rig("start", s.path, *base)
+    r = rig("turn", s.path, "--prompt-file", prompt,
+            env={"RIG_TEST_SECRET": None, "RIG_TEST_ALT": None})
+    check(r.returncode != 0 and "RIG_TEST_SECRET or RIG_TEST_ALT"
+          in r.stderr, "turn refuses: no alternative set")
+    rig("stop", s.path)
 
 
 def exec_cmd():

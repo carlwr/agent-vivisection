@@ -49,12 +49,14 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - `--system-prompt`: what each runner still adds — its README
 - `-- ARGS` after turn options reach the runner's CLI, for that turn only (per-runner docs)
 - `--env NAME`: a credential — read per turn (prefix each call, or export within one shell block), its value redacted from copied-out files
+- the runner's own credentials: its README
+  - alternatives (an API key or a subscription login): the first set at the first turn, for the whole session — `session.json` `.credentials`
 - `--env NAME=VALUE`: a plain setting — in the container's env, recorded in `session.json`, never redacted
 - `--label KEY=VALUE`: the caller's, e.g. a matrix cell's factors — in `session.json`, never in the container
 - `--file REL=PATH`: seeds the AUT's work dir, AUT-owned — in each turn's `work/` copy and in `fs-diff.txt`, like the AUT's own files
 - `rig exec`: a throwaway container — no network, no trace, stdin and exit status passed through
   - `mcp-call`: its MCP client (`lib/mcp-call`)
-- `rig gc` removes containers left by crashed callers
+- `rig gc` removes containers and networks left by crashed callers
 
 ## Session dir
 
@@ -67,12 +69,24 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 
 - the image, its prompt, its tools on PATH, its work dir's seeds — nothing else from the host: no bind mounts; files are copied in and out
 - a fresh `HOME` per session: no config, memory or history crosses sessions
-- the network — open: agent CLIs need their APIs
+- the network — HTTPS to its runner's API hosts only: Network, below
 - the trace mechanics, if it looks: a tool's PATH entry is a wrapper naming the shim and the real binary; running that binary directly bypasses the trace (check transcripts)
   - an image command traced in place keeps its own path: called by it, the wrapper is bypassed
 - MCP servers through its agent CLI only — launched via `lib/mcp-proxy`, binaries off PATH
 - its runner's credentials — the agent CLI runs as the AUT's user
   - the rig redacts their values from copied-out files; `turn.json` lists hits
+
+## Network
+
+- the AUT's container: on an internal network, no route out
+- its proxy env: a sidecar running `lib/egress`, itself on the default network
+- allowed: HTTPS to the runner's API hosts (its adapter's `--info`) and `rig start --allow-host`'s; `*`: any, still logged
+- refused: other hosts (403), plain HTTP, names outside the session network (no DNS)
+- per turn: `egress.jsonl` — every request; `turn.json` `egress_denied` — refusals, by `host:port`
+- a refusal: the AUT reaching out (a download, a docs fetch), or its agent CLI's background traffic — seen hosts: runner READMEs
+- not closed: the allowed API hosts — an AUT holding its runner's credential can call the model API itself
+- `--open-network`: the engine's network, unlogged — e.g. a target whose traffic ignores proxy env
+- a network per session: the engine's address pools cap how many exist at once — `rig gc` frees leaked ones
 
 ## Runners
 

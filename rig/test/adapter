@@ -46,4 +46,5 @@ def collect(events, turn):
 
 
 if __name__ == "__main__":
-    runner.main(["RIG_TEST_SECRET"], "self-test", command, collect)
+    runner.main([["RIG_TEST_SECRET", "RIG_TEST_ALT"]], "self-test", command,
+                collect)

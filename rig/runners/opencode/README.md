@@ -29,6 +29,11 @@ Flags besides the adapter's `--tools` reach `opencode run`, e.g. `--variant LEVE
 - `rig start --system-prompt`: the run agent's prompt, replacing the provider prompt; opencode still adds its environment section
 - tool schemas outweigh the system prompt: `--tools` is the larger saving
 
+## Network
+
+- hosts: the model catalog, plus the provider's API — the adapter's table, by the model's `provider/` prefix; another provider: `rig start --allow-host`
+- seen refused, harmless: the npm registry
+
 ## Caveats
 
 - unknown flags parse silently: a renamed pass-through flag keeps "working" without effect — check `opencode run --help`

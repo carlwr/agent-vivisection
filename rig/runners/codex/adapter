@@ -1,26 +1,73 @@
 #!/usr/bin/env python3
-"""rig runner adapter: OpenAI Codex CLI, API-key auth."""
+"""rig runner adapter: OpenAI Codex CLI. Auth: an API key, else a ChatGPT
+login — its auth.json's contents."""
+import base64
 import json
 import os
+import re
 import subprocess
+import time
+from datetime import datetime
 from pathlib import Path
 
 import runner
 from runner import Usage, last, select, total
 
-KEY = "OPENAI_API_KEY"
+KEY, LOGIN = "OPENAI_API_KEY", "CODEX_AUTH_JSON"
+# the API; ChatGPT's backend: the model list (with an API key too: without
+# it codex retries for seconds), and a ChatGPT login's turns
+HOSTS = ["api.openai.com", "chatgpt.com", "ab.chatgpt.com", "auth.openai.com"]
 ENDS = ("turn.completed", "turn.failed", "error")  # a turn's last event
+# Codex refreshes a login older than about 8 days, rotating its tokens: in
+# a container, unseen by the copy it came from — and by the copies other
+# sessions run on. A login this old is refused instead.
+STALE_S = 7 * 86400
 
 
 def thread(turn):
     return turn.state / "codex-thread"
 
 
-def login():
-    if not (Path.home() / ".codex/auth.json").exists():
+def login(turn):
+    auth = Path.home() / ".codex/auth.json"
+    if auth.exists():
+        return
+    if os.environ.get(KEY):
         subprocess.run(["codex", "login", "--with-api-key"],
                        input=os.environ[KEY], text=True,
                        capture_output=True, check=True)
+        return
+    seed = os.environ[LOGIN]
+    check_fresh(json.loads(seed), turn.timeout)
+    auth.parent.mkdir(exist_ok=True)
+    auth.write_text(seed)
+    auth.chmod(0o600)
+
+
+def check_fresh(doc, timeout):
+    """Refuse a login codex would refresh: one refreshed over STALE_S ago,
+    or whose access token expires within the turn."""
+    when = re.sub(r"(\.\d{6})\d+", r"\1", doc.get("last_refresh") or "")
+    try:
+        age = time.time() - datetime.fromisoformat(when).timestamp()
+    except ValueError:
+        age = None
+    exp = token_exp((doc.get("tokens") or {}).get("access_token") or "")
+    if age is not None and age > STALE_S or \
+            exp is not None and exp < time.time() + timeout + 600:
+        runner.die(f"{LOGIN}: the login is due for a refresh (last "
+                   f"{when or 'unknown'}) — refresh it where it came from, "
+                   "e.g. `codex login` again, then pass the new auth.json")
+
+
+def token_exp(jwt):
+    """A JWT's `exp`; None if it isn't one."""
+    try:
+        payload = jwt.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * 4))
+        return float(claims["exp"])
+    except (IndexError, ValueError, KeyError, TypeError):
+        return None
 
 
 def config(key, value):
@@ -32,7 +79,7 @@ def command(turn):
     if turn.no_tools:
         runner.die("--no-tools unsupported (codex has no flag to drop its "
                    "shell)")
-    login()
+    login(turn)
     cmd = ["codex", "exec"]
     if turn.cont:
         cmd += ["resume", thread(turn).read_text()]
@@ -42,6 +89,7 @@ def command(turn):
     cmd += ["--model", turn.model, "--json", "--skip-git-repo-check",
             "--dangerously-bypass-approvals-and-sandbox",
             *config("web_search", "disabled"),
+            *config("cli_auth_credentials_store", "file"),
             "--output-last-message", str(turn.out.final)]
     for name, server in turn.mcp.items():
         cmd += config(f"mcp_servers.{name}.command", server.command)
@@ -93,4 +141,5 @@ def collect(events, turn):
 
 
 if __name__ == "__main__":
-    runner.main([KEY], ["codex", "--version"], command, collect)
+    runner.main([[KEY, LOGIN]], ["codex", "--version"], command, collect,
+                HOSTS)
