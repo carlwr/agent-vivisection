@@ -476,8 +476,9 @@ def build(args):
 
 
 def build_base(args):
-    if args.man or args.apt or args.hide or args.shell:
-        raise RigError("--man, --apt, --hide, --shell need --variant")
+    if args.man or args.apt or args.hide or args.remove or args.shell:
+        raise RigError("--man, --apt, --hide, --remove, --shell need "
+                       "--variant")
     fresh = ["--no-cache", "--pull"] if args.refresh else []
     print(docker("build", "-q", *fresh, "-t", BASE, RIG / "image"))
     return 0
@@ -492,9 +493,11 @@ def build_variant(args):
     shell = args.shell or "/bin/bash"
     spec = {"man": args.man, "apt": args.apt, "hide": args.hide,
             "shell": shell}
+    if args.remove:  # absent from older specs: they stay comparable
+        spec["remove"] = args.remove
     build_args = {"BASE": BASE, "MAN": int(args.man),
                   "APT": " ".join(args.apt), "HIDE": " ".join(args.hide),
-                  "AUT_SHELL": shell}
+                  "REMOVE": " ".join(args.remove), "AUT_SHELL": shell}
     labels = {SPEC_LABEL: json.dumps(spec),
               BUILD_LABEL: shlex.join(sys.argv[2:]),
               BASE_LABEL: image()["Id"]}
@@ -748,6 +751,9 @@ def parser():
         help="an extra package")
     add("--hide", action="append", default=[], metavar="GLOB",
         help="commands moved off PATH, by basename glob")
+    add("--remove", action="append", default=[], metavar="GLOB",
+        help="commands deleted, by basename glob: unlike --hide, not "
+             "findable by an AUT that searches the filesystem")
     add("--shell", metavar="PATH",
         help="the AUT's tool shell (default /bin/bash)")
 

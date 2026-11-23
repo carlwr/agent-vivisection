@@ -101,11 +101,13 @@ What the AUT finds besides its tools — a thin layer on the base image, which c
 rig build --variant man --man                               # man-db + man pages for every package
 rig build --variant zsh --apt zsh --shell /usr/bin/zsh      # the AUT's tool shell ($SHELL)
 rig build --variant nopy --hide 'python3*'                  # basename globs, moved off PATH
+rig build --variant nojq --man --apt jq --remove jq         # basename globs, deleted; man pages stay
 rig start "$s" --variant zsh ...
 ```
 
 - `session.json` `.variant` records the spec
-- hidden commands sit in a rig dir: an AUT that searches the filesystem still finds them
+- hidden commands sit in a rig dir: an AUT that searches the filesystem still finds them (seen: an AUT running a hidden interpreter from there)
+- removed: deleted, dangling symlinks too; the build fails if a binary of that name remains elsewhere
 - the rig's python3 survives `--hide`
 - `rig build --refresh` leaves variants stale; `rig start` refuses them, naming the rebuild command
 

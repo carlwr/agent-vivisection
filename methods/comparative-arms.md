@@ -20,7 +20,7 @@ Same item, three loadouts (`rig start --tool` / `--mcp`):
 
 The alternative may be another interface to the same data — e.g. an MCP server against the target CLI: head-to-head on correctness and tokens. MCP tool schemas ride in every model call's context, which the token comparison captures.
 
-An arm's absent tools are simply not installed. A command the image itself provides stays reachable — hide it with an image variant (`rig/README.md`), or install a **refuse stub** under its name via `--tool`: a script printing `ERROR: '<name>' is not available in this experimental arm.` to stderr, exiting 127. The shim traces the attempts; absolute paths to the image's copy still bypass it — post-hoc cheat detection.
+An arm's absent tools are simply not installed. A command the image itself provides stays reachable — delete it with an image variant (`--remove`; `--hide` leaves it findable, `rig/README.md`), or install a **refuse stub** under its name via `--tool`: a script printing `ERROR: '<name>' is not available in this experimental arm.` to stderr, exiting 127. The shim traces the attempts; absolute paths to the image's copy still bypass it — post-hoc cheat detection.
 
 Where the environment is itself a factor (a man page or an interpreter present or not), trace what the image provides in place — bare `--tool NAME` — so each arm's reach for it is counted rather than inferred from transcripts.
 
