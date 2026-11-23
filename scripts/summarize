@@ -150,7 +150,7 @@ def priced(prices, models, usage):
     if rate is None:
         return None
     tokens = [usage.get(f"{k}_tokens") or 0 for k in PRICED]
-    return sum(n * rate[k] for n, k in zip(tokens, PRICED)) / 1e6
+    return sum(n * rate[k] for n, k in zip(tokens, PRICED, strict=True)) / 1e6
 
 
 def summary(sdir, session, td, prices):

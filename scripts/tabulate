@@ -113,7 +113,8 @@ def metrics(rs, args):
 
 def group_table(rows, args):
     by = fields(args.by)
-    return by, [dict(zip(by, key), n=len(rs), **metrics(rs, args))
+    return by, [dict(zip(by, key, strict=True), n=len(rs),
+                     **metrics(rs, args))
                 for key, rs in groups(rows, by)]
 
 
@@ -137,10 +138,11 @@ def pivot_table(rows, args):
 
     def line(head, rs):
         return {**head, **{name: value([r for r in rs if level(r) == k])
-                           for k, name in zip(levels, names)},
+                           for k, name in zip(levels, names, strict=True)},
                 "total": value(rs)}
 
-    out = [line(dict(zip(by, key)), rs) for key, rs in groups(rows, by)]
+    out = [line(dict(zip(by, key, strict=True)), rs)
+           for key, rs in groups(rows, by)]
     if by:
         out.append(line({f: "total" if i == 0 else "" for i, f in
                          enumerate(by)}, rows))
@@ -160,7 +162,8 @@ def pair_table(rows, args):
             continue
         key = tuple(get(r, f) for f in on)
         if str(level) in matched[key]:
-            sys.exit(f"tabulate: several rows for {dict(zip(on, key))}, "
+            ids = dict(zip(on, key, strict=True))
+            sys.exit(f"tabulate: several rows for {ids}, "
                      f"{field}={level}: add fields to --on")
         matched[key][str(level)] = r
     pairs = [(p[a], p[b]) for p in matched.values() if len(p) == 2
@@ -175,7 +178,7 @@ def pair_table(rows, args):
         a_only = sum(x and not y for x, y in ps)
         b_only = sum(y and not x for x, y in ps)
         both = sum(x and y for x, y in ps)
-        out.append(dict(zip(by, key), pairs=len(ps), both=both,
+        out.append(dict(zip(by, key, strict=True), pairs=len(ps), both=both,
                         **{f"{a} only": a_only, f"{b} only": b_only},
                         neither=len(ps) - both - a_only - b_only,
                         p=sign_p(a_only, b_only)))

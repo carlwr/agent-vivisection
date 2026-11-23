@@ -11,7 +11,6 @@ import os
 import runner
 from runner import Usage, dig, first, last, select, total
 
-
 # API hosts by provider, for the egress filter: the model's `provider/`
 # prefix; another provider's: `rig start --allow-host`. The model catalog
 # is fetched on every run.

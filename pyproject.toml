@@ -4,3 +4,17 @@ version = "0"
 # stdlib only: no dependencies. The host's floor; the rig's container runs
 # Debian trixie's python3 (3.13). Dev pin: .python-version.
 requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 80  # .editorconfig's
+
+[tool.ruff.lint]
+# explicit: ruff's default selection changes across versions
+select = ["E", "F", "W", "B", "I", "UP"]
+ignore = [
+  "E402",  # imports after sys.path.insert(0, ".../rig/lib")
+  "UP036",  # the scripts' version guard: requires-python isn't enforced
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["runner", "session", "tracelog"]
