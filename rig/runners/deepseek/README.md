@@ -17,6 +17,7 @@ curl -sS https://api.deepseek.com/models -H "Authorization: Bearer $DEEPSEEK_API
 
 - ids are aliases, older ones kept server-side; `usage.json` `.model`: the API's echo — seen: the alias as sent; the version behind it: the listing's `name` — record that
 - no free tier: prepaid — `GET https://api.deepseek.com/user/balance` `.is_available`
+- prices by time of day: off-peak half the peak rate — the hours: the pricing page; models.dev lists off-peak (seen): `priced_usd` a basis, the bill up to twice it
 - flash tier: the cheap workhorse; pro: deeper reasoning, costlier
 
 ## Tools
