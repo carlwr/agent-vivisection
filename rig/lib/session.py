@@ -96,6 +96,9 @@ class Tool:
     # the host path it was copied from; or IMAGE + its path in the container:
     # the image's own command, traced in place
     source: str
+    # the copied file's sha256, at start: which build ran; None for an image
+    # tool (the image id pins it), or a session that predates the field
+    sha256: str | None = None
     active: bool = True  # False once revoked
 
     @property

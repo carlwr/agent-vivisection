@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Summarize rig sessions as JSONL, one record per turn: the session's runner,
-model, image, rig revision and labels; turn.json; usage.json, cache_miss added
-(usage.cache_miss); faults; and from the traces (refused calls left out):
+model, image, rig revision and labels; tool_sha256, {tool: its digest} of the
+copied-in tools; turn.json; usage.json, cache_miss added (usage.cache_miss);
+faults; and from the traces (refused calls left out):
 
   cli            {CLI name (argv[0]): its calls' signals}, each
     calls          count
@@ -47,7 +48,8 @@ from session import SessionDir, read_json
 
 HELP_FLAGS = ("--help", "-h")
 IDENTITY = ("runner", "model", "image_id", "runner_version", "variant",
-            "rig_revision", "labels")
+            "rig_revision", "labels")  # session.json's
+HEAD = ("session", *IDENTITY, "tool_sha256")  # a record's identity
 PRICED = ("input", "cache_read", "cache_write", "output")
 
 
@@ -155,9 +157,12 @@ def summary(sdir, session, td, prices):
         usage["cache_miss"] = usage["input_tokens"] + writes
     mcp_records = tracelog.read(td.mcp_trace)
     mcp = tracelog.ran(tracelog.tool_calls(mcp_records))
+    tools = session.get("tools") or {}
     return {
         "session": str(sdir.path), "turn": stats.get("turn"),
         **{k: session.get(k) for k in IDENTITY},
+        "tool_sha256": {name: t["sha256"] for name, t in tools.items()
+                        if t.get("sha256")},
         **{k: v for k, v in stats.items() if k != "turn"},
         "usage": usage,
         "faults": td.faults(),
@@ -187,14 +192,13 @@ def merged(a, b):
 
 def per_session(turns):
     """A session's turn records as one."""
-    head = ("session", *IDENTITY)
-    rec = {k: turns[0][k] for k in head}
+    rec = {k: turns[0][k] for k in HEAD}
     rec.update(turns=len(turns), exits=[t.get("exit") for t in turns],
                faults=sorted({f for t in turns for f in t["faults"]}))
     rest = {}
     for t in turns:
         body = {k: v for k, v in t.items()
-                if k not in (*head, *rec, "turn", "exit", "tools")}
+                if k not in (*rec, "turn", "exit", "tools")}
         rest = merged(rest, body)
     if rest.get("wall_s") is not None:
         rest["wall_s"] = round(rest["wall_s"], 1)
@@ -205,11 +209,15 @@ def load_prices(path):
     prices = read_json(Path(path))
     if not isinstance(prices, dict):
         sys.exit(f"summarize: --prices wants a JSON object file: {path}")
+    def number(x):
+        return isinstance(x, (int, float)) and not isinstance(x, bool)
+
     bad = [m for m, rate in prices.items()
-           if not (isinstance(rate, dict) and set(PRICED) <= set(rate))]
+           if not (isinstance(rate, dict)
+                   and all(number(rate.get(k)) for k in PRICED))]
     if bad:
-        sys.exit(f"summarize: {path}: each model wants {', '.join(PRICED)}: "
-                 + ", ".join(bad))
+        sys.exit(f"summarize: {path}: each model wants numbers for "
+                 f"{', '.join(PRICED)}: " + ", ".join(bad))
     return prices
 
 

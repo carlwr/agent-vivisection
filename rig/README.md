@@ -62,6 +62,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 
 - layout and records — `session.json`, `turn-N/`, `turn.json`: `lib/session.py`
 - trace records: `lib/trace.schema.json`, `lib/mcp-trace.schema.json`
+- `session.json` `.tools`: each tool's source; a copied-in one's sha256 — which build ran
 
 `probe_aware`: transcript lines naming rig internals — the AUT looked behind its tools (read a wrapper, the shim, rig files). A heuristic: `ls /opt` alone goes unflagged.
 

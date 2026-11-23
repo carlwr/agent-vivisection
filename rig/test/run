@@ -7,6 +7,7 @@ schema. Needs docker and the base image.
 
 Usage: run [--keep DIR]   (keeps the session dirs, e.g. for a look)
 """
+import hashlib
 import json
 import os
 import shutil
@@ -125,6 +126,10 @@ def main(tmp):
           and session.labels == {"arm": "a", "rep": "1"}
           and bool(session.rig_revision),
           "start: runner --info, labels, rig revision recorded")
+    digests = {name: hashlib.sha256((T / f).read_bytes()).hexdigest()
+               for name, f in (("tool", "tool"), ("echo", "mcp-server"))}
+    check({n: t.sha256 for n, t in session.tools.items()} == digests,
+          "start: each copied-in tool's sha256 recorded")
 
     t = turn(s, r"""
         print(json.dumps(CONTRACT))
@@ -241,8 +246,9 @@ def image_tools(tmp, base, turn):
     session = Session.load(s)
     real = session.tools["base64"].image_path
     check(real and real.startswith("/usr/") and session.tools["base64"].kind
-          == "tool" and session.settings == {"RIG_TEST_PLAIN": "plain-0451"},
-          "session.json: image tool's path, settings")
+          == "tool" and session.tools["base64"].sha256 is None
+          and session.settings == {"RIG_TEST_PLAIN": "plain-0451"},
+          "session.json: image tool's path, no digest; settings")
     t = turn(s, r"""
         print(sh("printf hi | base64"))
         print(sh("command -v base64"))
