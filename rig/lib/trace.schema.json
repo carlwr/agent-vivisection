@@ -41,7 +41,7 @@
     },
     "parent_cmd": {
       "type": "string",
-      "description": "The caller's command line, best-effort. When the caller is `bash -c '<line>'` / `zsh -c '<line>'` (typical for agent shell tools), it holds the AUT's pipeline and redirects, often after a long setup prelude: read its tail. Unbounded; empty when unknown."
+      "description": "The caller's command line, best-effort. When the caller is `bash -c '<line>'` / `zsh -c '<line>'` (typical for agent shell tools), it holds the AUT's pipeline and redirects, often after a long setup prelude: read its tail. A lone or last command of the line, the shell may exec in place (bash 5.2 does): its caller is then the shell's — the agent harness. Unbounded; empty when unknown."
     },
     "stdin": {
       "type": "string",

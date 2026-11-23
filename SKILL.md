@@ -249,7 +249,8 @@ jq -r --arg cli "$cli" 'select((.refused | not) and .argv[0] == $cli)
 # errors, stderr bounded
 jq -c 'select(.exit != 0) | {argv, stderr: .stderr[:200]}' < "$trace"
 
-# the AUT's shell lines: the tail — agent harnesses prepend long setup preludes
+# the AUT's shell lines: the tail — agent harnesses prepend long setup preludes;
+# a lone or last command the shell execs in place (bash 5.2 does): the harness's line instead — the AUT's: `scripts/commands`
 jq -r '.parent_cmd[-300:]' < "$trace"
 
 # MCP tool calls, refused ones marked
