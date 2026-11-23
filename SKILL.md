@@ -58,9 +58,10 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
   - the network — the runner's API hosts only, by default; a target needing more: `rig start --allow-host` (`rig/README.md`)
   - trace in place what the AUT may use instead of the tools
 - runner(s): `rig/runners/*/`, or the in-process subagent (`subagent-runner.md`) — those with credentials at hand (Credentials below)
-- model per runner: the latest model of the chosen tier (cheapest first)
+- model per runner: the latest model of the chosen tier (cheapest first) — where to look: Models and prices
   - tier names change across generations — match a tier by the provider's description and price
-  - recency: release dates, from the provider's full catalog — not id order or a truncated listing (listing commands: runner docs)
+  - recency: release dates — not id order or a truncated listing
+  - a moving alias (`-latest`, a bare family name): what it served, from the runner where it reports it (runner docs) — else pin a versioned id
   - an older model only for a stated reason (price, wall time, availability), given in the report
 - reasoning effort, where the runner passes it through (runner docs): set explicitly
   - a cost and wall-time lever
@@ -76,8 +77,11 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 
 ## Study shape
 
-1. build/verify the target fresh, as a Linux build
+1. the target: a Linux build of the source under study — build it fresh yourself where you can
    - built in a container: output under the engine's shared folders, or `docker cp` it out — elsewhere it lands in the engine's VM
+   - a prebuilt one has no general check against the source — rebuilding is the check; short of that, a revision its version output names, or the user's word — the report says which
+   - your own runs of it — exploring, grading: `rig exec`, the Linux it was built for
+   - provenance: the source's revision; the binary's sha256 — `session.json` `.tools`, summaries `tool_sha256`
 2. image: `rig/rig build` — `rig start` says when it is missing; `--refresh` for newer agent CLIs — variants then need a rebuild (`rig start` names it)
 3. per run, one rig session in its own dir under a session root (e.g. `$TMPDIR/vivi-<id>/`), labelled with its levels (`rig start --label`) — commands: `rig/README.md`
 4. sanity probes; abort on fail
@@ -150,7 +154,11 @@ _Reading runs_:
 
 Cap invocations per tool and turn: `rig turn --max-invocations <N>`; an MCP server's calls count together. Past N, calls are refused — visibly to the AUT, traced as `refused`.
 
-Pair with a cost cap when the runner supports one (runner docs), generous enough for the final-answer turn — too-tight caps truncate output before the AUT delivers answers.
+Pair with a spend cap where the runner has one (runner docs), generous enough for the final-answer turn — too-tight caps truncate output before the AUT delivers answers.
+
+- caps differ in kind across runners — dollars, model calls, none — so spend can't be held equal across them: there, the invocation cap is the shared control, spend an outcome (`priced_usd`)
+- within a runner: one cap across compared runs
+- no cap: the turn's `--timeout` bounds spend
 
 Sizing:
 
@@ -195,7 +203,8 @@ Also:
 Cheap: one rig run per runner, with the eval's runner flags and a small `--max-invocations`. Skip eval if any fail.
 
 - **reachability + model** *(required)*
-  - trivial prompt; `usage.json` `.model` is the configured model
+  - trivial prompt; it answers, no faults — a listed id can still be refused, or run degraded (runner docs)
+  - `usage.json` `.model` is the configured model — a check only where the runner reports the served id; else it echoes the request
 - **tool reachable** *(required)*
   - CLI: AUT runs `which -a <CLI_NAME>` and reports; PASS iff it resolves
   - MCP: a question only the server can answer; PASS iff `.mcp_calls > 0` — a handshake can succeed while the model has no callable tools, or answers from priors
@@ -269,6 +278,8 @@ Orchestrator scripts run under **zsh** (default macOS harness). Past wedges:
 - no unredirected `cat`/`read`; `</dev/null` the whole eval block if uncertain
 - runner transcripts may carry raw control bytes — read line-wise: `jq -R 'fromjson? // empty'`
 
+Silent breakage: `$var:…` applies zsh modifiers — `"models/$m:generateContent"` keeps a fragment of `$m`; brace it, `"${m}:…"`.
+
 A wedged script ties up an orchestrator's bash slot and does not self-clean when the agent returns. Kill by PID (`ps -ef` shows stdin pointing at a unix socket).
 
 ## Report
@@ -281,17 +292,18 @@ Orchestrator shapes; a file in the study dir — inline instead where the harnes
 - capabilities AUT guessed at (undiscoverable)
 - surface inconsistencies (X is flag here, positional there)
 
-Provenance, in every report — the skill's revision:
+Provenance, in every report — the skill's revision, and the target's:
 
 - rig sessions: `rig_revision` (`session.json`, summaries); several across the study → which sessions ran which
 - otherwise: `git describe --always --dirty` at the skill root
+- the target: source revision, binary sha256, how the two were tied (Study shape); several digests → which sessions ran which
 
 Tables, in every report (recipes: Trace and analysis):
 
 - **sessions per cell** — AUT configs × the other factors' levels, with totals; faulted sessions counted apart, by fault
 - **cost per AUT config** — $ per session (or per 1,000), per arm or mode; sessions per $1; median input tokens, total and uncached; median wall time; spend in total
   - shows which configs are cheap for statistics — input to the next study's replicates
-  - prices: list, as of the study — the providers' pricing pages; `--prices` format: the `scripts/summarize` docstring; a free-tier key costs $0 but caps requests
+  - prices: list, as of the study — Models and prices; `--prices` format: the `scripts/summarize` docstring; a free-tier key costs $0 but caps requests
   - `usage.json` is normalized across rig runners; subagent runners may not expose usage
 
 Numbers:
@@ -359,7 +371,9 @@ python3 -c 'import os; print(*sorted(k for k in os.environ if "KEY" in k or "TOK
   - usage limits instead of API cost
   - what else changes: the runner's README
 - a key's tier: free tiers cap requests per day, per model, and a session spends tens of model calls — check before scaling a matrix; a capped key fails turns with zero model calls
-  - a success hides the tier; a one-token call to a model outside the free tier shows it — e.g. Gemini: 429 naming `free_tier` quota metrics
+  - a success on a model with a free tier shows nothing; a one-token call to a model without one (the provider's pricing page says which) does: a free key refused — e.g. Gemini: 429 naming `free_tier` quota metrics — a paid key answered
+  - a 404 speaks to the id, not the tier — listings keep retired ids
+  - inconclusive: ask the user
 - none found: ask the user — keys may sit in a file they name; source it within each shell block that uses them, never `cat`/`grep` it
 
 Rules:
@@ -367,3 +381,28 @@ Rules:
 - never read a value into context, shell history or files — no `echo`, `env` dump, prefix or partial print; existence checks only
 - names are not sensitive; values are
 - hand a credential to the rig by reference — `NAME=$SOURCE_VAR rig/rig turn ...`, or exported within one shell block — never as a literal
+
+## Models and prices
+
+No listing alone says what a key can call:
+
+- models.dev — opencode's catalog, across providers: release dates, list prices, tool-call support; ids regardless of key; may lag a release
+- the provider's API listing (runner docs): what it serves the key — retired ids included (seen: listed, then 404)
+- the runner's own listing: what it is tuned for — a subset, or the catalog (runner docs)
+
+Pick from the catalog or the provider's listing; the reachability probe confirms (Sanity-check probes). Prices: the catalog's — third-party; spot-check one per provider against its pricing page.
+
+```sh
+# a provider's tool-calling models, newest first: release date, id, USD per 1M input, output
+curl -sS https://models.dev/api.json | jq -r --arg p "$provider" '.[$p].models[]
+  | select(.tool_call) | [.release_date, .id, .cost.input, .cost.output] | @tsv' | sort -r | head -20
+
+# prices.json for summarize --prices: args KEY=PROVIDER/ID, KEY the model as rig start got it;
+# a missing cache price: billed as input; one rate per model — context tiers (cost.tiers), time-of-day rates not applied;
+# an unknown id: null, refused by summarize
+curl -sS https://models.dev/api.json | jq --args '. as $cat | [$ARGS.positional[]
+  | capture("^(?<key>[^=]+)=(?<p>[^/]+)/(?<id>.+)$")
+  | {key, value: ($cat[.p].models[.id].cost | if . then {input, output,
+      cache_read: (.cache_read // .input), cache_write: (.cache_write // .input)} else null end)}]
+  | from_entries' "$model=$provider/$id" ... > prices.json
+```

@@ -18,7 +18,7 @@ OpenAI Codex CLI (`codex exec`). Auth, the first set: `OPENAI_API_KEY` (API bill
 
 ## Models
 
-The catalog depends on the auth mode; an id outside it fails the turn with an error event. List what an API key offers:
+Codex's own listing: the models it is tuned for — a subset of the API's; per auth mode. An API key's:
 
 ```sh
 docker run --rm -e OPENAI_API_KEY aut-rig sh -c \
@@ -26,7 +26,17 @@ docker run --rm -e OPENAI_API_KEY aut-rig sh -c \
   | jq -r '.models[] | select(.visibility == "list") | "\(.slug)\t\(.description)"'
 ```
 
-Cheap-fleet pick: the id described as fast/affordable. `usage.json` `.model`: the requested id — the stream carries none.
+- the API's full listing, newest first — what the key can call:
+
+  ```sh
+  curl -sS https://api.openai.com/v1/models -H "Authorization: Bearer $OPENAI_API_KEY" \
+    | jq -r '.data | sort_by(-.created)[] | "\(.created | todate[:10])\t\(.id)"'
+  ```
+
+- an API id outside codex's listing still runs, on fallback metadata — an `error` event warns, the turn completes; prompt and tools differ: another AUT config — prefer a listed id
+- an id the account can't use: `turn.failed`, exit 1
+- cheap-fleet pick: the listed id described as fast/affordable
+- `usage.json` `.model`: the requested id — the stream carries none
 
 Reasoning effort: pass-through `-c model_reasoning_effort=LEVEL`; the stream does not echo it.
 
@@ -49,10 +59,11 @@ Reasoning effort: pass-through `-c model_reasoning_effort=LEVEL`; the stream doe
 - parallel tool calls: trace order interleaves
 - stderr carries informational notices; ignore for structured signal
 - `usage.json`: `model_calls` and `cost_usd` not reported; `stop` is the last turn event's type
+- no spend cap: codex has no turn or cost limit — `rig turn --timeout` bounds spend
 - usage: reported as the thread's running totals — on a resumed turn the adapter subtracts the previous turn's (kept in the state dir)
 
 ## Network
 
 - hosts: the API's, and ChatGPT's — a ChatGPT login's turns and refreshes
 - ChatGPT's model list, with an API key too: refused, codex retries for seconds
-- seen refused, harmless: the GitHub API; OpenAI content CDNs (ChatGPT login)
+- seen refused, harmless: the GitHub API; OpenAI content CDNs

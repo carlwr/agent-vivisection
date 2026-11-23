@@ -11,10 +11,11 @@ Use when:
 ## Models
 
 ```sh
-curl -sS https://api.deepseek.com/models -H "Authorization: Bearer $DEEPSEEK_API_KEY" | jq -r '.data[].id'
+curl -sS https://api.deepseek.com/models -H "Authorization: Bearer $DEEPSEEK_API_KEY" | jq -r '.data[] | "\(.id)\t\(.name)"'
 ```
 
-- older ids survive as server-side aliases; `usage.json` `.model` records the resolved id — pin that
+- ids are aliases, older ones kept server-side; `usage.json` `.model`: the API's echo — seen: the alias as sent; the version behind it: the listing's `name` — record that
+- no free tier: prepaid — `GET https://api.deepseek.com/user/balance` `.is_available`
 - flash tier: the cheap workhorse; pro: deeper reasoning, costlier
 
 ## Tools

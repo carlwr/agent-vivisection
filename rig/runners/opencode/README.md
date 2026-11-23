@@ -2,14 +2,21 @@
 
 opencode CLI (`opencode run`). Credentials follow the model's provider — name them at start, e.g. `rig start ... --model deepseek/deepseek-flash --env DEEPSEEK_API_KEY`.
 
+- the name the provider's SDK reads, which may not be the provider's own — `google/*`: `GOOGLE_GENERATIVE_AI_API_KEY`, not `GEMINI_API_KEY`; by reference: `GOOGLE_GENERATIVE_AI_API_KEY=$GEMINI_API_KEY rig turn ...`
+- `opencode models` takes either: it lists, it does not call
+- a missing key: exit 1, faults `no_model_calls`, `no_final`; the transcript names it (`ProviderAuthError`)
+
 ## Models
 
-`provider/id`. List per provider, with its key set:
+`provider/id`. List per provider — its key set, else "Provider not found":
 
 ```sh
 docker run --rm -e DEEPSEEK_API_KEY aut-rig opencode models deepseek
 ```
 
+- the catalog's ids (models.dev), not what the key can call — seen: an id the provider's API refuses; the reachability probe settles it
+- `--verbose`: each id's release date and list prices
+- `--refresh`: else the snapshot opencode shipped with — newer ids missing (seen); runs fetch the catalog themselves
 - ids may differ from the provider's canonical naming and shift across versions
 - free `opencode/*` models need no key: mechanics smoke tests only — silent rate caps, catalog churn
 
@@ -38,4 +45,5 @@ Flags besides the adapter's `--tools` reach `opencode run`, e.g. `--variant LEVE
 
 - unknown flags parse silently: a renamed pass-through flag keeps "working" without effect — check `opencode run --help`
 - a bad model id: one error event, exit 0, no agent turns — check `final.txt` / `usage.json`
+- no spend cap — `rig turn --timeout` bounds spend; agent `steps` is soft, so unused: past it a prompt asks for an answer, tools stay on (seen: deepseek flash at `steps` 2 called it an injection, made 7 model calls)
 - `final.txt`: the last text event; `usage.json` sums step events
