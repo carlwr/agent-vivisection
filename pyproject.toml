@@ -1,0 +1,6 @@
+[project]
+name = "agent-vivisection"
+version = "0"
+# stdlib only: no dependencies. The host's floor; the rig's container runs
+# Debian trixie's python3 (3.13). Dev pin: .python-version.
+requires-python = ">=3.11"
