@@ -31,7 +31,7 @@ class TurnDir(Generic[P]):
         self.usage = path / "usage.json"  # normalized across runners
         self.stats = path / "turn.json"  # TurnStats
         self.transcript = path / "transcript.jsonl"  # runner-native events
-        self.stderr = path / "stderr.txt"  # the agent CLI's
+        self.stderr = path / "stderr.txt"  # the agent CLI's, or adapter errors
         self.trace = path / "trace.jsonl"  # one record per CLI invocation
         self.mcp_trace = path / "mcp-trace.jsonl"  # one per MCP message
         # one per request to the egress filter: {t, method, host, port,

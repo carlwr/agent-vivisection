@@ -51,9 +51,9 @@ BASH = function(
 def options(extra):
     """Pass-through options: the adapter's knobs."""
     p = argparse.ArgumentParser(prog="deepseek adapter")
-    p.add_argument("--reasoning-effort",
-                   choices=["none", "low", "medium", "high", "max", "xhigh"],
-                   help="omitted: the model's default (may reason); none: off")
+    p.add_argument("--reasoning-effort", metavar="LEVEL",
+                   help="sent as is — the API checks it; omitted: the "
+                   "model's default (may reason); none: off")
     p.add_argument("--max-rounds", type=int, default=20)
     p.add_argument("--wrap-up", action="store_true",
                    help="at the round cap, one more call, tools off, asking "
@@ -123,6 +123,27 @@ class Tools:
     def close(self):
         for client in self.clients:
             client.close()
+
+
+def reason(e):
+    """An API call's failure, as a line: an HTTP error with its body's head
+    — the API's account of a refusal (an unknown model, a bad value)."""
+    if not isinstance(e, urllib.error.HTTPError):
+        return str(e)
+    try:
+        body = e.read(500).decode("utf-8", "replace").strip()
+    except Exception:  # unreadable: the status alone
+        body = ""
+    return f"{e}: {body}" if body else str(e)
+
+
+def reporter(path):
+    """Error lines: on stderr, and appended to the turn's stderr.txt."""
+    def report(line):
+        print(line, file=sys.stderr)
+        with open(path, "a") as f:
+            f.write(line + "\n")
+    return report
 
 
 def transient(e):
@@ -206,7 +227,7 @@ def arguments(call):
         return {}
 
 
-def converse(model, messages, tools, post, opts, deadline):
+def converse(model, messages, tools, post, opts, deadline, report):
     """Model calls, each extending `messages`, until an answer, the round
     cap or the deadline: the transcript, the final answer, the usage."""
     log, final = [], ""
@@ -223,7 +244,7 @@ def converse(model, messages, tools, post, opts, deadline):
         except Exception as e:
             past = time.monotonic() >= deadline
             usage.stop = "deadline" if past else "api_error"
-            print(f"ERROR: API call failed: {e}", file=sys.stderr)
+            report(f"ERROR: API call failed: {reason(e)}")
             break
         add_usage(usage, resp)
         choice = resp["choices"][0]
@@ -242,19 +263,19 @@ def converse(model, messages, tools, post, opts, deadline):
             usage.stop = "deadline"
             break
     if usage.stop == "round_cap" and opts.wrap_up and tools.functions:
-        final = wrap_up(body, messages, post, log, usage)
+        final = wrap_up(body, messages, post, log, usage, report)
     usage.model_calls = len(log)
     return log, final, usage
 
 
-def wrap_up(body, messages, post, log, usage):
+def wrap_up(body, messages, post, log, usage, report):
     """At the round cap: one call with tools off (`tool_choice: none`) and
     a nudge to answer — the answer, or "" if that call fails."""
     messages.append({"role": "user", "content": WRAP_UP})
     try:
         resp = post({**body, "tool_choice": "none"})
     except Exception as e:
-        print(f"ERROR: wrap-up call failed: {e}", file=sys.stderr)
+        report(f"ERROR: wrap-up call failed: {reason(e)}")
         return ""
     add_usage(usage, resp)
     choice = resp["choices"][0]
@@ -290,7 +311,7 @@ def main():
     tools = Tools(turn)
     try:
         log, final, usage = converse(turn.model, messages, tools, post, opts,
-                                     deadline)
+                                     deadline, reporter(turn.out.stderr))
     finally:
         tools.close()
     saved.write_text(json.dumps(messages))

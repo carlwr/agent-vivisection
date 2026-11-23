@@ -102,9 +102,9 @@ def reply(content="", calls=(), reasoning=None, hit=0, miss=0, out=0):
                       "completion_tokens_details": {"reasoning_tokens": 1}}}
 
 
-def http_error(code):
+def http_error(code, body=b""):
     return urllib.error.HTTPError("https://api", code, "scripted",
-                                  email.message.Message(), None)
+                                  email.message.Message(), io.BytesIO(body))
 
 
 class Api:
@@ -197,11 +197,13 @@ def deepseek(tmp):
           and read_json(out.usage)["model_calls"] == 2,
           "--wrap-up: at the round cap, one tools-off call; stop wrap_up")
 
-    api = Api(http_error(400))
+    api = Api(http_error(400, b'{"error": {"message": "unknown variant"}}'))
     rc, out = deepseek_turn(tmp / "fresh", api)
     check(rc == 1 and len(api.requests) == 1
-          and read_json(out.usage)["stop"] == "api_error",
-          "a 400: not retried; stop api_error, exit 1")
+          and read_json(out.usage)["stop"] == "api_error"
+          and "unknown variant" in out.stderr.read_text(),
+          "a 400: not retried, its body in stderr.txt; stop api_error, "
+          "exit 1")
 
 
 def plain_turn(tmp, model="m"):

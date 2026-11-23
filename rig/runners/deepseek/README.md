@@ -11,7 +11,8 @@ Use when:
 ## Models
 
 ```sh
-curl -sS https://api.deepseek.com/models -H "Authorization: Bearer $DEEPSEEK_API_KEY" | jq -r '.data[] | "\(.id)\t\(.name)"'
+curl -sS https://api.deepseek.com/models -H "Authorization: Bearer $DEEPSEEK_API_KEY" \
+  | jq -r '.data[] | [.id, .name, (.effort.supported_levels // [] | join(",")), .effort.default_level] | @tsv'
 ```
 
 - ids are aliases, older ones kept server-side; `usage.json` `.model`: the API's echo — seen: the alias as sent; the version behind it: the listing's `name` — record that
@@ -28,7 +29,9 @@ MCP servers: the adapter is the MCP client; each server tool becomes a function 
 
 The adapter's knobs; defaults in the adapter:
 
-- `--reasoning-effort` — `none` / `low` / `medium` suffice for CLI probes; the top levels can stall for minutes
+- `--reasoning-effort` — sent as is; omitted: the listing's `default_level` (seen: `high`)
+  - the levels: the listing's `supported_levels`; the API takes more names (an unknown one's refusal, in `stderr.txt`, lists them) — `none`: reasoning off (seen); another unlisted one's effect unseen: compare at listed levels
+  - `none` / `low` suffice for CLI probes; the top levels can stall for minutes
   - flash at `low` can still reason long on hard items (seen: ~35k tokens, 3 min); `none` bounds cost and wall time
 - `--max-rounds` — model-call cap; hitting it: `usage.json` `.stop == "round_cap"`
   - flash at `none` often keeps calling tools until the cap, with no answer (seen: over half the turns of multi-step tasks); a system prompt urging it to stop did not help
