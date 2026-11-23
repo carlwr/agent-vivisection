@@ -110,7 +110,7 @@ class Api:
         return io.BytesIO(json.dumps(step).encode())
 
 
-def deepseek_turn(tmp, api, n=1):
+def deepseek_turn(tmp, api, n=1, extra=()):
     """Run the deepseek adapter's main against `api` as turn n of the
     session in tmp; its exit code and out dir. MCP: test/mcp-server as
     `echo`."""
@@ -122,7 +122,8 @@ def deepseek_turn(tmp, api, n=1):
                                         "args": [str(T / "mcp-server")]}}))
     argv = ["adapter", "--model", "deepseek-test", "--prompt-file", prompt,
             "--out-dir", out.path, "--mcp", mcp, "--timeout", "60",
-            *(["--continue"] if n > 1 else []), "--", "--retries", "1"]
+            *(["--continue"] if n > 1 else []), "--", "--retries", "1",
+            *extra]
     with mock.patch.object(sys, "argv", list(map(str, argv))), \
             mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "test-key"}), \
             mock.patch.object(runner, "WORK", work), \
@@ -171,6 +172,18 @@ def deepseek(tmp):
           and out.final.read_text() == "again" and len(sent) == 8
           and sent[-1] == {"role": "user", "content": "go"},
           "--continue: the conversation so far; a 503 retried")
+
+    api = Api(reply(calls=[("c1", "bash", {"command": "true"})]),
+              reply("late", hit=5, miss=5, out=3))
+    rc, out = deepseek_turn(tmp / "wrap", api,
+                            extra=["--max-rounds", "1", "--wrap-up"])
+    last = api.requests[1]
+    check(rc == 0 and out.final.read_text() == "late"
+          and last["tool_choice"] == "none"
+          and last["messages"][-1]["role"] == "user"
+          and read_json(out.usage)["stop"] == "wrap_up"
+          and read_json(out.usage)["model_calls"] == 2,
+          "--wrap-up: at the round cap, one tools-off call; stop wrap_up")
 
     api = Api(http_error(400))
     rc, out = deepseek_turn(tmp / "fresh", api)

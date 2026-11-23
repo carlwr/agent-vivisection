@@ -8,7 +8,7 @@ every turn, and the API's own cache hit/miss token split.
 Tools: one `bash`, run under $SHELL (as agent CLIs do), so tools under test
 resolve on PATH; each MCP server tool as a function `<server>__<tool>`.
 Transcript: transcript.json, one entry per model call. usage.json stop:
-answer | round_cap | deadline | api_error.
+answer | wrap_up | round_cap | deadline | api_error.
 """
 import argparse
 import json
@@ -26,7 +26,10 @@ from runner import Usage, dig
 API = "https://api.deepseek.com/v1/chat/completions"
 KEY = "DEEPSEEK_API_KEY"
 CLIP = 16000  # tool-result bytes returned to the model
-EXIT = {"answer": 0, "round_cap": 0, "deadline": runner.TIMED_OUT}  # else 1
+EXIT = {"answer": 0, "wrap_up": 0, "round_cap": 0,
+        "deadline": runner.TIMED_OUT}  # else 1
+WRAP_UP = ("Tool-call limit reached: no more tools. Give your final answer "
+           "now, from what you have.")
 
 
 def function(name, description, parameters=None):
@@ -51,6 +54,9 @@ def options(extra):
                    choices=["none", "low", "medium", "high", "max", "xhigh"],
                    help="omitted: the model's default (may reason); none: off")
     p.add_argument("--max-rounds", type=int, default=20)
+    p.add_argument("--wrap-up", action="store_true",
+                   help="at the round cap, one more call, tools off, asking "
+                   "for the final answer: stop wrap_up")
     p.add_argument("--timeout-per-call", type=int, default=180)
     p.add_argument("--retries", type=int, default=2,
                    help="on transient HTTP errors")
@@ -234,8 +240,27 @@ def converse(model, messages, tools, post, opts, deadline):
         if time.monotonic() >= deadline:
             usage.stop = "deadline"
             break
+    if usage.stop == "round_cap" and opts.wrap_up and tools.functions:
+        final = wrap_up(body, messages, post, log, usage)
     usage.model_calls = len(log)
     return log, final, usage
+
+
+def wrap_up(body, messages, post, log, usage):
+    """At the round cap: one call with tools off (`tool_choice: none`) and
+    a nudge to answer — the answer, or "" if that call fails."""
+    messages.append({"role": "user", "content": WRAP_UP})
+    try:
+        resp = post({**body, "tool_choice": "none"})
+    except Exception as e:
+        print(f"ERROR: wrap-up call failed: {e}", file=sys.stderr)
+        return ""
+    add_usage(usage, resp)
+    choice = resp["choices"][0]
+    log.append(entry(len(log), choice, resp.get("usage") or {}))
+    messages.append(echo(choice["message"]))
+    usage.stop = "wrap_up"
+    return choice["message"].get("content") or ""
 
 
 def history(turn, saved):

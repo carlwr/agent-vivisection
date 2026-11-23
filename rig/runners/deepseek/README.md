@@ -30,6 +30,8 @@ The adapter's knobs; defaults in the adapter:
 - `--reasoning-effort` — `none` / `low` / `medium` suffice for CLI probes; the top levels can stall for minutes
   - flash at `low` can still reason long on hard items (seen: ~35k tokens, 3 min); `none` bounds cost and wall time
 - `--max-rounds` — model-call cap; hitting it: `usage.json` `.stop == "round_cap"`
+  - flash at `none` often keeps calling tools until the cap, with no answer (seen: over half the turns of multi-step tasks); a system prompt urging it to stop did not help
+- `--wrap-up` — at the cap, one more call with tools off, asking for the answer: `.stop == "wrap_up"`; that call counts in `model_calls`
 - `--timeout-per-call` — raise for pro at high effort
 
 ## Caveats
