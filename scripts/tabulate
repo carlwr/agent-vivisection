@@ -82,9 +82,9 @@ def num(x):
 
 
 def rate_cell(k, n):
-    if not n:
-        return "–"
     lo, hi = wilson(k, n)
+    if lo is None or hi is None:  # n == 0
+        return "–"
     return f"{100 * k / n:.0f}% {k}/{n} [{100 * lo:.0f}–{100 * hi:.0f}]"
 
 
@@ -206,7 +206,7 @@ def markdown(recs):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+    p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0],
                                 epilog="Cell formats: this script's header.")
     p.add_argument("rows")
     p.add_argument("--by", metavar="F,...")

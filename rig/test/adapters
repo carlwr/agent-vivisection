@@ -16,6 +16,7 @@ and usage.json.
 Usage: adapters
 """
 import base64
+import email.message
 import importlib.machinery
 import importlib.util
 import io
@@ -28,6 +29,7 @@ import time
 import urllib.error
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 T = Path(__file__).resolve().parent
@@ -52,8 +54,9 @@ def adapter(name):
     """runners/NAME/adapter as a module; its main left unrun."""
     path = RIG / "runners" / name / "adapter"
     loader = importlib.machinery.SourceFileLoader(f"{name}_adapter", str(path))
-    module = importlib.util.module_from_spec(
-        importlib.util.spec_from_loader(loader.name, loader))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec  # a loader given
+    module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
 
@@ -82,7 +85,7 @@ def recorded(tmp):
 
 def reply(content="", calls=(), reasoning=None, hit=0, miss=0, out=0):
     """A chat-completions response; calls: (id, function, arguments)."""
-    msg = {"role": "assistant", "content": content}
+    msg: dict[str, Any] = {"role": "assistant", "content": content}
     if reasoning:
         msg["reasoning_content"] = reasoning
     if calls:
@@ -100,7 +103,8 @@ def reply(content="", calls=(), reasoning=None, hit=0, miss=0, out=0):
 
 
 def http_error(code):
-    return urllib.error.HTTPError("https://api", code, "scripted", {}, None)
+    return urllib.error.HTTPError("https://api", code, "scripted",
+                                  email.message.Message(), None)
 
 
 class Api:

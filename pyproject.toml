@@ -18,3 +18,8 @@ ignore = [
 
 [tool.ruff.lint.isort]
 known-first-party = ["runner", "session", "tracelog"]
+
+[tool.pyright]
+pythonVersion = "3.11"  # requires-python's
+typeCheckingMode = "standard"
+extraPaths = ["rig/lib"]  # the scripts' sys.path.insert

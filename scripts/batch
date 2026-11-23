@@ -92,7 +92,7 @@ def run_plan(plan, keep_going):
 
 def main():
     p = argparse.ArgumentParser(
-        description=__doc__.split("\n\n")[0],
+        description=(__doc__ or "").split("\n\n")[0],
         epilog="Plan format and semantics: this script's header.")
     p.add_argument("plan", type=Path)
     p.add_argument("-j", "--jobs", type=int, default=4, metavar="N",

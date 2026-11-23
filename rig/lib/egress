@@ -88,6 +88,7 @@ def handle(conn, rules, log):
             refuse(conn, "403 Forbidden",
                    f"{host} is not reachable from this environment")
             return
+        assert host is not None and port is not None  # ok: both parsed
         try:
             upstream = socket.create_connection((host, port), timeout=30)
         except OSError as e:

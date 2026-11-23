@@ -27,7 +27,7 @@ from runner import Usage, dig
 API = "https://api.deepseek.com/v1/chat/completions"
 KEY = "DEEPSEEK_API_KEY"
 CLIP = 16000  # tool-result bytes returned to the model
-EXIT = {"answer": 0, "wrap_up": 0, "round_cap": 0,
+EXIT: dict[str | None, int] = {"answer": 0, "wrap_up": 0, "round_cap": 0,
         "deadline": runner.TIMED_OUT}  # else 1
 WRAP_UP = ("Tool-call limit reached: no more tools. Give your final answer "
            "now, from what you have.")
@@ -277,8 +277,10 @@ def history(turn, saved):
 
 
 def main():
+    host = urllib.parse.urlsplit(API).hostname
+    assert host  # API: a constant URL
     turn = runner.receive([KEY], "chat-completions API (stdlib adapter)",
-                          [urllib.parse.urlsplit(API).hostname])
+                          [host])
     opts = options(turn.extra)
     key = os.environ.get(KEY) or runner.die(f"{KEY} not set")
     deadline = time.monotonic() + turn.timeout

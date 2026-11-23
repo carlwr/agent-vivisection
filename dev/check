@@ -1,7 +1,9 @@
 #!/bin/sh
-# Lint the repo's Python: *.py files, and extension-less scripts with a
-# python3 shebang — ruff finds only the former on its own. Config:
-# pyproject.toml.
+# Lint and typecheck the repo's Python: *.py files, and extension-less
+# scripts with a python3 shebang — ruff and pyright find only the former on
+# their own. Config: pyproject.toml.
+#
+# Runs both; exit 1 if either finds something.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -13,4 +15,7 @@ files=$(git ls-files | while read -r f; do
 done)
 
 # $files: word-split on purpose
-ruff check $files
+status=0
+ruff check $files || status=1
+pyright $files || status=1
+exit $status

@@ -59,9 +59,11 @@ def main():
     with open(f"{args.trace}.{args.name}.stderr", "ab") as err:
         server = subprocess.Popen(args.server, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=err)
+    to_server, from_server = server.stdin, server.stdout
+    assert to_server and from_server  # PIPEs
 
     def pump():
-        for line in server.stdout:
+        for line in from_server:
             log(S2C, parse(line))
             to_client(line)
 
@@ -79,9 +81,9 @@ def main():
             to_client((json.dumps(reply) + "\n").encode())
             continue
         log(C2S, msg)
-        server.stdin.write(line)
-        server.stdin.flush()
-    server.stdin.close()
+        to_server.write(line)
+        to_server.flush()
+    to_server.close()
     replies.join(timeout=5)
     return server.wait()
 

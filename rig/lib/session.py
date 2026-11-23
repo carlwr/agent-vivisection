@@ -5,11 +5,13 @@ dir becomes a turn dir; and readers such as summarize."""
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePath
+from typing import Any, Generic, TypeVar
 
 TURN_PREFIX = "turn-"
+P = TypeVar("P", bound=PurePath)  # a host Path, or a container path
 
 
-def read_json(path: Path, default=None):
+def read_json(path: Path, default=None) -> Any:
     """The file's JSON; `default` if the file is missing."""
     return json.loads(path.read_text()) if path.exists() else default
 
@@ -18,11 +20,11 @@ def write_json(path: Path, value) -> None:
     path.write_text(json.dumps(value, indent=2) + "\n")
 
 
-class TurnDir:
+class TurnDir(Generic[P]):
     """A turn's files: written to the container's out dir, then copied out
     into the session dir."""
 
-    def __init__(self, path: PurePath):
+    def __init__(self, path: P):
         self.path = path
         self.prompt = path / "prompt.txt"
         self.final = path / "final.txt"  # the AUT's final message
@@ -38,7 +40,7 @@ class TurnDir:
         self.work = path / "work"  # the AUT's work dir, after the turn
 
     @classmethod
-    def of(cls, parent: PurePath, n: int) -> "TurnDir":
+    def of(cls, parent: P, n: int) -> "TurnDir[P]":
         return cls(parent / f"{TURN_PREFIX}{n}")
 
     def transcripts(self) -> list[Path]:
@@ -75,10 +77,10 @@ class SessionDir:
     def exists(self) -> bool:
         return self.record.is_file()
 
-    def turn(self, n: int) -> TurnDir:
+    def turn(self, n: int) -> TurnDir[Path]:
         return TurnDir.of(self.path, n)
 
-    def turns(self) -> list[TurnDir]:
+    def turns(self) -> list[TurnDir[Path]]:
         """Its turn dirs, in turn order."""
         def number(d):
             return int(d.name.removeprefix(TURN_PREFIX))
@@ -175,5 +177,5 @@ class TurnStats:
     # network
     egress_denied: dict[str, int] | None = None
 
-    def save(self, td: TurnDir) -> None:
+    def save(self, td: TurnDir[Path]) -> None:
         write_json(td.stats, asdict(self))

@@ -11,13 +11,17 @@ import signal
 import subprocess
 import sys
 import traceback
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any, TypeVar
 
 from session import TurnDir, write_json
 
 WORK = Path.home() / "work"  # the AUT's work dir
 TIMED_OUT = 124  # exit code, as timeout(1)'s
+T = TypeVar("T")
+D = TypeVar("D")
 
 
 @dataclass(kw_only=True)
@@ -36,7 +40,7 @@ class Turn:
 
     model: str
     prompt: str
-    out: TurnDir  # outputs; copied out as the session's turn dir
+    out: TurnDir[Path]  # outputs; copied out as the session's turn dir
     state: Path  # persists across the session's turns
     timeout: int  # seconds
     cont: bool  # continues the session's conversation
@@ -68,7 +72,8 @@ def die(msg):
 
 
 def receive(env: list[str | list[str]], version: list[str] | str,
-            hosts=()) -> Turn:
+            hosts: Iterable[str] | Callable[[str], Iterable[str]] = ()
+            ) -> Turn:
     """The turn, from the rig's arguments. With --info instead: print
     {version, env, hosts} as JSON and exit — `env`: credential names for the
     rig to forward, an entry a name or a list of alternatives (the first set
@@ -192,11 +197,11 @@ def select(events: list[dict], **fields) -> list[dict]:
             if all(e.get(k) == v for k, v in fields.items())]
 
 
-def first(items, default=None):
+def first(items: Iterable[T], default: D = None) -> T | D:
     return next(iter(items), default)
 
 
-def last(items, default=None):
+def last(items: Sequence[T], default: D = None) -> T | D:
     return items[-1] if items else default
 
 
@@ -207,7 +212,7 @@ def dig(obj, *keys):
     return obj
 
 
-def total(items, *keys) -> int | float:
+def total(items, *keys) -> Any:  # a JSON number
     """The sum of dig(item, *keys) over items, missing as 0."""
     return sum(dig(item, *keys) or 0 for item in items)
 
@@ -216,9 +221,10 @@ class Mcp:
     """Minimal stdio MCP client, for adapters that are their own agent loop."""
 
     def __init__(self, server: McpServer):
-        self.proc = subprocess.Popen(server.argv, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL)
+        p = subprocess.Popen(server.argv, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        assert p.stdin and p.stdout  # PIPEs
+        self.proc, self.stdin, self.stdout = p, p.stdin, p.stdout
         self.id = 0
         self.request("initialize", {
             "protocolVersion": "2025-06-18", "capabilities": {},
@@ -227,14 +233,14 @@ class Mcp:
         self.tools = self.request("tools/list", {}).get("tools", [])
 
     def send(self, msg):
-        self.proc.stdin.write((json.dumps(msg) + "\n").encode())
-        self.proc.stdin.flush()
+        self.stdin.write((json.dumps(msg) + "\n").encode())
+        self.stdin.flush()
 
     def request(self, method, params):
         self.id += 1
         self.send({"jsonrpc": "2.0", "id": self.id, "method": method,
                    "params": params})
-        for line in self.proc.stdout:
+        for line in self.stdout:
             msg = json.loads(line)
             if msg.get("id") == self.id:
                 if "error" in msg:
@@ -254,5 +260,5 @@ class Mcp:
         return ("ERROR: " if r.get("isError") else "") + "\n".join(texts)
 
     def close(self):
-        self.proc.stdin.close()
+        self.stdin.close()
         self.proc.wait(timeout=5)

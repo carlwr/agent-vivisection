@@ -24,6 +24,7 @@ import tarfile
 import time
 from collections import Counter
 from pathlib import Path, PurePosixPath
+from typing import Literal, overload
 
 RIG = Path(__file__).resolve().parent
 if sys.version_info < (3, 11):
@@ -103,6 +104,10 @@ class RigError(Exception):
 
 # --- docker ---
 
+@overload
+def docker(*args, input=None, check: Literal[True] = True) -> str: ...
+@overload
+def docker(*args, input=None, check: bool) -> str | None: ...
 def docker(*args, input=None, check=True):
     """`docker ARGS`' stdout; on failure, RigError — or None, unless
     `check`."""
@@ -167,6 +172,8 @@ def work_owner(container):
         raise RigError(f"docker cp: {p.stderr.decode(errors='replace')}")
     with tarfile.open(fileobj=io.BytesIO(p.stdout)) as tar:
         top = tar.next()
+    if top is None:
+        raise RigError("docker cp: an empty archive")
     return top.uid, top.gid
 
 
@@ -832,7 +839,7 @@ def session_dir(arg):
 def parser():
     p = argparse.ArgumentParser(
         prog="rig",
-        description=__doc__.split("\n\n")[1],  # the docstring's 2nd paragraph
+        description=(__doc__ or "").split("\n\n")[1],  # its 2nd paragraph
         epilog="Runners: runners/*/; per-runner -- ARGS: their README.")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 

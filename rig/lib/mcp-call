@@ -19,7 +19,7 @@ TOOLS = Path(__file__).resolve().parent.parent / "tools"
 
 def main(argv):
     if not 1 <= len(argv) <= 3 or argv[0].startswith("-"):
-        sys.exit(__doc__.split("\n\n")[1])  # its Usage lines
+        sys.exit((__doc__ or "").split("\n\n")[1])  # its Usage lines
     server = argv[0] if "/" in argv[0] else str(TOOLS / argv[0])
     try:
         client = Mcp(McpServer(command=server, args=[]))

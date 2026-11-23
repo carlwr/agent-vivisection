@@ -40,6 +40,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 LIB = Path(__file__).resolve().parent.parent / "rig" / "lib"
 if sys.version_info < (3, 11):
@@ -177,7 +178,7 @@ def summary(sdir, session, td, prices):
     }
 
 
-def merged(a, b):
+def merged(a, b) -> Any:
     """Two turns' values as one: numbers added, lists joined, dicts merged
     key by key, booleans or'ed; unequal strings: None."""
     if a is None or b is None:
@@ -234,7 +235,7 @@ def main(argv):
         else:
             break
     if not argv or argv[0].startswith("-"):
-        sys.exit(__doc__.rsplit("\n\n", 1)[1].strip())  # its Usage line
+        sys.exit((__doc__ or "").rsplit("\n\n", 1)[1].strip())  # its Usage line
     for sdir in map(SessionDir, map(Path, argv)):
         if not sdir.exists():
             sys.exit(f"summarize: not a rig session: {sdir.path}")
