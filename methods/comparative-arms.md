@@ -1,22 +1,29 @@
 # Comparative arms
 
-Compare the target CLI against an established alternative and a knowledge-only baseline on identical items. Arms set the tool surface; the mode, what the AUT is probed for.
+Compare tool loadouts — the target, alternatives (another tool, another interface, a variant), a knowledge-only baseline — on identical items, by completion, cost (tokens, dollars, wall time) and use_rate. Arms set the tool surface; the mode, what the AUT is asked.
 
 ## When to use
 
-- target CLI exists alongside an established alternative (a dedicated docs CLI vs `man`; a project CLI vs upstream; a new tool vs the built-in)
+- the target exists alongside an established alternative (a dedicated docs CLI vs `man`; a project CLI vs upstream; a new tool vs the built-in)
+- one capability behind several interfaces — a CLI vs an MCP server
+- variants of one tool — builds, versions, a changed help text or schema: an A/B (`SKILL.md` §"Proposing tool changes")
+- with a tool vs without; tools alone vs combined
 - need to separate "tool helped" from "model already knew"
-- want comparative token-efficiency or completion-rate numbers
+- want comparative numbers: completion rate, tokens, dollars, wall time
 
 Items must be answerable through every arm: domain items (`SKILL.md` §"Design"), not question sets — those ask about one interface's surface.
 
 ## The arms
 
-Same item, three loadouts (`rig start --tool` / `--mcp`):
+Same item, one loadout per arm (`rig start --tool` / `--mcp`):
 
 - **arm-1 knowledge-only** — no tools; turns run `--no-tools` (Pure-prediction below)
 - **arm-2 target** — only the target
-- **arm-3 alternative** — only the alternative
+- **arm-3 alternative** — only the alternative; several alternatives: an arm each
+
+A loadout may combine tools — a CLI beside an MCP server — as one arm.
+
+arm-1 is the baseline for Δ and bucket K (below); a study between tool arms only — a variant A/B — may drop it, losing both.
 
 The alternative may be another interface to the same data — e.g. an MCP server against the target CLI: head-to-head on correctness and tokens. MCP tool schemas ride in every model call's context, which the token comparison captures.
 
@@ -41,20 +48,24 @@ Calibrate in the pilot: 10–15 candidate items across difficulty, 1–2 reps ea
 
 1. **harder items** — by shape, composition or a plausible wrong prior (`SKILL.md` §"Design"); obscure ones risk artificiality
 2. **use weaker models** — smaller / older / non-coding-focused models have weaker priors
-3. **pivot to token-efficiency** — even when knowledge passes, tool arms reveal per-arm cost
+3. **pivot to cost** — even when knowledge passes, tool arms reveal per-arm tokens, dollars, wall time
 4. **code-reading items** — "what exactly does this snippet print?", the interpreter removed from the image, lines graded against its real output; seen mid-range where synthesis items hit the ceiling
 
-Option 3 is the practical default: run the full matrix, report bucket-K with a token-cost panel, use_rate as a separate signal.
+Option 3 is the practical default: run the full matrix, report bucket-K with a cost panel, use_rate as a separate signal.
 
-## Token-efficiency comparison
+## Cost comparison
 
-`cache_miss` (`scripts/summarize`: `input_tokens + cache_write_tokens`) is the cost metric. Cache hits are near-free across providers; total prompt tokens overstate real cost when the runner's per-call overhead is heavy and reused.
+Per-turn cost outcomes (`scripts/summarize`):
 
-Subtract the same-model knowledge baseline before comparing arms:
+- tokens: `cache_miss` (`input_tokens + cache_write_tokens`) — cache hits are near-free across providers; total prompt tokens overstate real cost when the runner's per-call overhead is heavy and reused
+- dollars: `priced_usd` (`--prices`) — one price basis across runners
+- time: `wall_s`
+
+Subtract the same-model knowledge baseline before comparing arms — shown for `cache_miss`, alike for the others:
 
 - `Δ_target = arm-target cache_miss − arm-1 cache_miss`
 - `Δ_alt    = arm-alt    cache_miss − arm-1 cache_miss`
-- ratio = `Δ_alt / Δ_target` — the headline
+- ratio = `Δ_alt / Δ_target` — the headline; several alternatives: one per alternative
 
 Why subtract: every model call re-sends the runner's overhead — system prompt, tool schemas, injected context (`rig/README.md`) — and little of it varies per arm; unsubtracted, it dominates and the inter-arm difference looks small. A replaced system prompt and a leaner tool set shrink it: cheaper statistics runs, at a framing change all arms share.
 
@@ -81,14 +92,16 @@ Per (model, item), aggregating reps:
 - **K** — knowledge passes → tool comparison has no signal
 - **T** — target-only solves (knowledge fails, alternative fails)
 - **A** — alternative-only solves
-- **B** — both tool arms pass (knowledge fails) — the only bucket with an apples-to-apples token-cost signal
+- **B** — both tool arms pass (knowledge fails) — the only bucket with an apples-to-apples cost signal
 - **X** — all arms fail
+
+More tool arms: these buckets per pair of them.
 
 Under a knowledge ceiling most cells are K; bucket-B carries "tool helped equally on correctness; costs differ". Under high within-rep variance, per-rep buckets may differ from the aggregate — report both when it matters.
 
 ## Completion as the primary outcome
 
-An eval of interfaces — which loadout gets the item done — ranks completion first, whatever a mode's own reading:
+An eval of which loadout gets the item done ranks completion first, whatever a mode's own reading; one of which does it cheapest or fastest compares cost at equal completion (bucket B):
 
 - grade by execution: the answer in a delimited block, run against per-item tests in a no-network container holding the domain's interpreter, never on the host (`SKILL.md` §"Orchestrator script hygiene"); compare outputs, not answer strings
 - several tests per item: a hard-coded answer fails the second
@@ -115,7 +128,7 @@ Batches and calibration: `SKILL.md` §"Design". Arm-specific:
 
 - pilot arm-1 first — its pass rate is the ceiling check
 - keep items whose tool-arm rates, pooled, land mid-range — not those where the arms happened to differ
-- ceiling-hit on every item: pivot to token-efficiency on the full matrix
+- ceiling-hit on every item: pivot to cost on the full matrix
 
 ## Grader hygiene
 
