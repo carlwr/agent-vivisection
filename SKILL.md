@@ -260,9 +260,9 @@ jq -r 'select(.dir == "c2s" and .msg.method? == "tools/call")
 # sessions per cell: AUT configs × labelled levels (label keys: the study's)
 scripts/summarize --sessions "$root"/*/ | scripts/tabulate - --by runner,model --cols labels.arm,labels.env
 
-# cost per AUT config: mean $ per session, median uncached input and wall time
+# cost per AUT config: $ per session, mean and total; median uncached input and wall time
 scripts/summarize --sessions --prices prices.json "$root"/*/ \
-  | scripts/tabulate - --by runner,model --mean priced_usd --median usage.cache_miss --median wall_s
+  | scripts/tabulate - --by runner,model --mean priced_usd --sum priced_usd --median usage.cache_miss --median wall_s
 ```
 
 ## Orchestrator script hygiene

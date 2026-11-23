@@ -4,16 +4,17 @@ table; every cell carries its n.
 
 Fields are dotted paths into a row: `labels.arm`, `usage.cache_miss`,
 `cli.mycli.calls`. A row missing a field is left out of that column only.
+A list or dict groups by its JSON text — `faults`: `[]`, `["no_final"]`.
 
 Groups (default):
   --rate F    share of rows with F truthy: `62% 18/29 [44–77]` — the
               bracket: Wilson 95% interval
-  --median F, --mean F    numbers; `(n 27)` where fewer rows than the group
-                          have F
+  --median F, --mean F, --sum F    numbers; `(n 27)` where fewer rows than
+                          the group have F — a sum then leaves some out
 
 Pivot (--cols F,...): one column per level combination of the fields, plus
 totals; a cell: its row count — e.g. sessions per cell of a matrix — or the
-one --rate, --median or --mean asked for.
+one --rate, --median, --mean or --sum asked for.
 
 Pairs (--pair F=A,B --on KEYS --rate R): rows matched on KEYS, F's level A
 against level B — both, A only, B only, neither; p: two-sided exact sign
@@ -21,7 +22,9 @@ test on the discordant pairs. A key matching several rows of one level is an
 error: KEYS must name a single run per level.
 
 Usage: tabulate ROWS [--by F,...] [--rate F]... [--median F]... [--mean F]...
-       tabulate ROWS --by F,... --cols F,... [--rate F | --median F | --mean F]
+                [--sum F]...
+       tabulate ROWS --by F,... --cols F,... [--rate F | --median F | --mean F
+                | --sum F]
        tabulate ROWS --pair F=A,B --on F,... --rate F [--by F,...]
        ROWS: a JSONL file, or - for stdin; --json: JSON rows instead
 """
@@ -30,9 +33,11 @@ import json
 import statistics
 import sys
 from collections import defaultdict
-from math import comb, sqrt
+from math import comb, fsum, sqrt
 
 Z95 = 1.96
+AGGREGATES = {"median": statistics.median, "mean": statistics.mean,
+              "sum": fsum}
 
 
 def get(row, path):
@@ -45,6 +50,16 @@ def get(row, path):
 
 def fields(arg):
     return [f for f in arg.split(",") if f] if arg else []
+
+
+def levels_of(row, fs):
+    """The row's levels of fields fs, hashable: a list or dict as its JSON
+    text."""
+    def one(v):
+        if isinstance(v, (list, dict)):
+            return json.dumps(v, ensure_ascii=False, sort_keys=True)
+        return v
+    return tuple(one(get(row, f)) for f in fs)
 
 
 def order(key):
@@ -91,21 +106,22 @@ def rate_cell(k, n):
 def groups(rows, by):
     g = defaultdict(list)
     for r in rows:
-        g[tuple(get(r, f) for f in by)].append(r)
+        g[levels_of(r, by)].append(r)
     return sorted(g.items(), key=lambda kv: order(kv[0]))
 
 
 def metrics(rs, args):
-    """The rows' --rate / --median / --mean aggregates, by column name."""
+    """The rows' --rate / --median / --mean / --sum aggregates, by column
+    name."""
     rec = {}
     for f in args.rate:
         vals = [bool(v) for r in rs if (v := get(r, f)) is not None]
         rec[f"rate:{f}"] = {"k": sum(vals), "n": len(vals)}
-    for stat, fs in (("median", args.median), ("mean", args.mean)):
-        for f in fs:
+    for stat, aggregate in AGGREGATES.items():
+        for f in getattr(args, stat):
             vals = [v for r in rs if isinstance(v := get(r, f), (int, float))
                     and not isinstance(v, bool)]
-            agg = getattr(statistics, stat)(vals) if vals else None
+            agg = aggregate(vals) if vals else None
             rec[f"{stat}:{f}"] = {"value": agg, "n": len(vals),
                                   "short": len(vals) < len(rs)}
     return rec
@@ -120,8 +136,9 @@ def group_table(rows, args):
 
 def pivot_table(rows, args):
     by, cols = fields(args.by), fields(args.cols)
-    if len(args.rate) + len(args.median) + len(args.mean) > 1:
-        sys.exit("tabulate: --cols takes at most one --rate, --median, --mean")
+    if len(args.rate) + sum(len(getattr(args, s)) for s in AGGREGATES) > 1:
+        sys.exit("tabulate: --cols takes at most one --rate, --median, "
+                 "--mean, --sum")
 
     def value(rs):
         if not rs:
@@ -130,7 +147,7 @@ def pivot_table(rows, args):
         return next(iter(found.values())) if found else len(rs)
 
     def level(r):
-        return tuple(get(r, f) for f in cols)
+        return levels_of(r, cols)
 
     levels = sorted({level(r) for r in rows}, key=order)
     names = [" / ".join("–" if v is None else str(v) for v in k)
@@ -160,7 +177,7 @@ def pair_table(rows, args):
         level = get(r, field)
         if str(level) not in (a, b):
             continue
-        key = tuple(get(r, f) for f in on)
+        key = levels_of(r, on)
         if str(level) in matched[key]:
             ids = dict(zip(on, key, strict=True))
             sys.exit(f"tabulate: several rows for {ids}, "
@@ -170,8 +187,8 @@ def pair_table(rows, args):
              and get(p[a], rate) is not None and get(p[b], rate) is not None]
     g = defaultdict(list)
     for ra, rb in pairs:
-        g[tuple(get(ra, f) for f in by)].append((bool(get(ra, rate)),
-                                                 bool(get(rb, rate))))
+        g[levels_of(ra, by)].append((bool(get(ra, rate)),
+                                     bool(get(rb, rate))))
     out = []
     for key in sorted(g, key=order):
         ps = g[key]
@@ -213,6 +230,7 @@ def main():
     p.add_argument("--rate", action="append", default=[], metavar="F")
     p.add_argument("--median", action="append", default=[], metavar="F")
     p.add_argument("--mean", action="append", default=[], metavar="F")
+    p.add_argument("--sum", action="append", default=[], metavar="F")
     p.add_argument("--cols", metavar="F,...")
     p.add_argument("--pair", metavar="F=A,B")
     p.add_argument("--on", metavar="F,...")
