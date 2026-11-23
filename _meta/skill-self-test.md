@@ -9,7 +9,7 @@ This file is **not a skill**. It must not be auto-loaded into an orchestrator's 
 Two responsibilities, used singly or together depending on what the user asks:
 
 - **Dispatch** — launch one or more orchestrator agents (Agent tool, `subagent_type: general-purpose`), each given a different runner/model/mode combination drawn from `rig/runners/*/` (plus `subagent-runner.md`). Run independent orchestrators in parallel (single message, multiple tool uses).
-- **Review** — fresh-eyes audit of skill `.md` files + `rig/` (scripts, shim): publishability scan, CLI-agnostic stance, load-bearing vs over-precise content. Report findings; do **not** edit unless the user asks.
+- **Review** — fresh-eyes audit of skill `.md` files + `rig/` (scripts, shim): leak scan, CLI-agnostic stance, load-bearing vs over-precise content. Report findings; do **not** edit unless the user asks.
 
 You speak for the human user when briefing orchestrators. You are not yourself an orchestrator.
 
@@ -28,17 +28,17 @@ Each orchestrator returns its own report (findings, token usage, surfaced UX iss
 
 After a dispatch round, or as a standalone audit:
 
-- publishability scan: `rg -i '<host-project-identifiers>' <skill root>` → must be empty. Derive the identifier list from the host repo (package names, git remote) — do not hard-code.
+- leak scan: `rg -i '<project-identifiers>' <skill root>` → must be empty. Identifiers: of the projects the skill has served — the repo the driver runs from, if not this one (package names, git remote); past studies' targets — derive them, do not hard-code.
 - read every file under the skill root cold (excluding `_meta/`).
-- check: does anything name the host project or its domain? Are non-name assumptions ("PATH-invocable CLI on a Unix/zsh harness") the only ones being made?
+- check: does anything name a project, a target, or its domain? Are non-name assumptions ("PATH-invocable CLI on a Unix/zsh harness") the only ones being made?
 - report findings; if something should change, propose edits and wait for the user.
 
 ## General learnings from previous meta-tests
 
 - **Soften, don't sharpen.** Skill `.md` content should survive routine tool upgrades. Drop version pins, exact field paths, specific sizes/counts, verbatim error strings. Keep recipes, gotchas, structural contrasts, and load-bearing operational facts.
-- **Publishable standalone.** Skill must not name the host project or assume a domain beyond "PATH-invocable CLI on a Unix/zsh harness." Per-session inputs supply target + domain.
+- **Standalone.** Skill must not name a project it serves or assume a domain beyond "PATH-invocable CLI on a Unix/zsh harness." Per-session inputs supply target + domain.
 - **UX problems found in the target are AUT material — do not fix them.** Even if obvious. They are the artefacts the probe surfaces.
-- **Subagent runner inherits parent context.** Useful for skill development / smoke; not for clean isolation signal. Cross-runner triangulation needs the process runners.
+- **Subagent runner inherits parent context.** Useful for skill development / smoke; not for clean isolation signal. Cross-runner triangulation needs the rig runners.
 - **Sanity probes are cheap → bundle into one invocation.** Skip the eval if any required probe fails.
 
 ## Anti-patterns

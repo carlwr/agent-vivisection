@@ -101,7 +101,7 @@ rig runners vs. auth: API keys; subscription logins where a runner takes one (it
 
 ## TBD notes (ignore unless instructed by user)
 
-- test and verify that agents can invoke batch mode properly (the only mode
-that exercises stdin of the cli)
+- test and verify that agents can drive a target through its stdin properly
+(e.g. a batch mode)
 
 - cost/rate limit queries

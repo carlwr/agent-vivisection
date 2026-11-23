@@ -9,13 +9,13 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 
 ## META
 
-> Source: its own repo, `github.com/carlwr/agent-vivisection`; hosts reach it through symlinks. Edit the physical files only.
+> Source: this repo, `github.com/carlwr/agent-vivisection`; a skills dir may reach it through a symlink — edit the physical files only.
 >
 > `_meta/` holds meta-test artifacts for exercising and auditing this skill — orchestrators must not list or read files under `_meta/` unless the human user explicitly directs them to.
 >
 > Design posture:
 >
-> - CLI-agnostic and publishable on its own.
+> - CLI-agnostic.
 > - Target binary, domain, and purpose are study inputs.
 > - Docs, examples, flags, and subcommands are AUT observations.
 > - Skill text, rig docs, and shim code describe probe mechanics; do not name a default target or project.
