@@ -5,7 +5,7 @@ The AUT does domain tasks in sequence, one per turn of one session: an in-sessio
 ## Items
 
 - domain items (`SKILL.md` §"Design"), K per session
-- they share the interface, not answers: what carries over is how to use the CLI
+- they share the interface, not answers: what carries over is how to use the tools
 - K modest: a runner compacting its context drops what was learned
 - order: rotate across replicates, each item at each position equally often — else position confounds item
 

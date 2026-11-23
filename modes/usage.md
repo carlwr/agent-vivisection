@@ -1,11 +1,11 @@
 # Mode: usage
 
-The AUT answers CLI-usage questions ("which invocation lists X?"), free to run the CLI to verify: what `--help` and focused exploration teach in one pass.
+The AUT answers tool-usage questions ("which invocation lists X?"), free to run the tool to verify: what its surface (`--help`, the MCP tool list) and focused exploration teach in one pass.
 
 ## Items
 
 - a question set (`SKILL.md` §"Design")
-- crafted after exploring the CLI yourself — an exception to the crafting order (`SKILL.md` §"Design")
+- crafted after exploring the tool yourself — an exception to the crafting order (`SKILL.md` §"Design")
 
 ## Signal
 

@@ -32,7 +32,7 @@ The adapter's knobs; defaults in the adapter:
 
 - `--reasoning-effort` — sent as is; omitted: the listing's `default_level` (seen: `high`)
   - the levels: the listing's `supported_levels`; the API takes more names (an unknown one's refusal, in `stderr.txt`, lists them) — `none`: reasoning off (seen); another unlisted one's effect unseen: compare at listed levels
-  - `none` / `low` suffice for CLI probes; the top levels can stall for minutes
+  - `none` / `low` suffice for tool-exploration turns; the top levels can stall for minutes
   - flash at `low` can still reason long on hard items (seen: ~35k tokens, 3 min); `none` bounds cost and wall time
 - `--max-rounds` — model-call cap; hitting it: `usage.json` `.stop == "round_cap"`
   - flash at `none` often keeps calling tools until the cap, with no answer (seen: over half the turns of multi-step tasks); a system prompt urging it to stop did not help

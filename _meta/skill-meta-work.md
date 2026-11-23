@@ -73,9 +73,9 @@ all meta-testing of the skill should:
 
 - use maximally cheap agents (e.g. Haiku; the fast/affordable OpenAI tier)
 
-- use AUT tasks that are expected not to invite to long chains of reasoning and invocations of the binary (still, the tasks must be tailored so that models cannot easily answer from memory, but will be likely to invoke the binary)
+- use AUT tasks that are expected not to invite to long chains of reasoning and tool invocations (still, the tasks must be tailored so that models cannot easily answer from memory, but will be likely to invoke the tools)
 
-- **always set a very conservative invocation budget** (`rig turn --max-invocations 3–5`) and pair with a spend cap when the runner has one (claude: `-- --max-budget-usd`; deepseek: `-- --max-rounds`; codex, opencode: none — a short `--timeout`) — this is infrastructure testing, not the real probe; total session cost belongs in cents
+- **always set a very conservative invocation budget** (`rig turn --max-invocations 3–5`) and pair with a spend cap when the runner has one (claude: `-- --max-budget-usd`; deepseek: `-- --max-rounds`; codex, opencode: none — a short `--timeout`) — this is infrastructure testing, not a real study; total session cost belongs in cents
 
 
 ## Local/machine-specific notes

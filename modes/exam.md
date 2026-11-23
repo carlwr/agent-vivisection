@@ -1,6 +1,6 @@
 # Mode: exam
 
-The AUT explores the CLI without knowing why; the orchestrator revokes it; the AUT answers a question set from context only: a probe of the mental model exploration alone forms.
+The AUT explores a tool without knowing why; the orchestrator revokes it; the AUT answers a question set from context only: a probe of the mental model exploration alone forms.
 
 ## Items
 
@@ -10,8 +10,8 @@ A question set (`SKILL.md` §"Design").
 
 One rig session:
 
-1. the AUT explores the CLI — no questions revealed
-2. `rig revoke` the CLI, then a turn with the questions; the AUT answers from context only
+1. the AUT explores the tool — no questions revealed
+2. `rig revoke` the tool, then a turn with the questions; the AUT answers from context only
 
 Rug-pull strength:
 

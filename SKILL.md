@@ -1,11 +1,15 @@
 ---
 name: agent-vivisection
-description: Find UX problems in a CLI by having agents-under-test use it; orchestrator observes via an out-of-band trace shim. Domain-agnostic; target binary and runner specified per study.
+description: Study how agents use tools — CLIs, stdio MCP servers — by running agents-under-test in isolated containers, every tool call traced out of band. Find a tool's UX problems, or compare tools, variants and loadouts (CLI vs none, CLI vs MCP, A vs B) on pass rate, tokens, cost, wall time and more. Domain-agnostic; tools, runners and purpose specified per study.
 ---
 
 # agent-vivisection
 
-Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator observes via a trace shim.
+Agents-under-test (AUTs) use tools — CLIs, stdio MCP servers — in isolated sessions; every call is traced out of band; the orchestrator crafts the sessions, measures, reports. The purpose is a study input, e.g.:
+
+- a tool's UX — where its interface trips AUTs; changes to propose
+- a comparison of tool loadouts — CLI vs none, CLI vs MCP, variants of one tool, combinations
+- on one or several outcomes — pass rate, tokens, API cost, wall time, tool use, errors
 
 ## META
 
@@ -15,10 +19,10 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 >
 > Design posture:
 >
-> - CLI-agnostic.
-> - Target binary, domain, and purpose are study inputs.
-> - Docs, examples, flags, and subcommands are AUT observations.
-> - Skill text, rig docs, and shim code describe probe mechanics; do not name a default target or project.
+> - Tool- and purpose-agnostic: a CLI or an MCP server; a UX study or a comparison, on any outcome.
+> - Tools, domain, purpose, and outcomes are study inputs.
+> - A tool's docs, examples, and surface (flags, subcommands, MCP tool schemas) are AUT observations.
+> - Skill text, rig docs, and shim code describe study mechanics; do not name a default target or project.
 > - `rig/` runs AUTs and knows sessions, turns, tools — never modes, methods or domains; the skill composes them from its primitives.
 > - A mode's or method's specifics live in its own file (`modes/`, `methods/`); all other text names none — an orchestrator reads only the selected ones.
 
@@ -28,7 +32,8 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 - **AUT** (agent-under-test) — an agent given the tools, driven by a runner; sees only its session
 - **runner** — the agent harness an AUT runs in: `rig/runners/*/`, or the subagent runner
 - **AUT config** — runner + model + runner flags; the **fleet**: a study's AUT configs
-- **target** — the CLI under probe; **alternative** — another interface compared against it (`methods/comparative-arms.md`)
+- **target** — the tool a study centres on: a CLI or MCP server, or a variant of one; **alternative** — another tool, interface or variant compared against it (`methods/comparative-arms.md`)
+- **loadout** — the tools a session gets: none, one, or several together
 - **environment** — what the AUT finds besides its tools: a rig image variant, work-dir files
 - **study** — one use of this skill: inputs, sessions, report
 - **session** — one rig container plus one AUT conversation: one run; a **turn** — one prompt, continuing it
@@ -37,10 +42,10 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 - **item** — a crafted unit a mode poses: a question, a task, a challenge (kinds: Design)
 - **craft** — write and choose items, prompts, grading
 - **factor** — an input varied across sessions: AUT config, environment, tools, item, budget
-  - **level** — one of its values; an **arm** — a level of the tools factor, e.g. target, alternative, none
+  - **level** — one of its values; an **arm** — a level of the tools factor, a loadout: e.g. target, alternative, none
   - **cell** — one level per factor
   - **replicate** — a cell's repeat
-- **outcome** — a per-session measure: a grade, tokens, calls, errors
+- **outcome** — a per-session (or per-turn) measure: a grade, pass/fail, tokens, cost, wall time, calls, errors
   - **use_rate** — share of sessions (or turns) with ≥1 call of a tool: `turn.json` `.by_tool`, `.mcp_calls`
 - **batch** — sessions run together; the orchestrator may re-craft between batches (Design)
 - **trace** — the out-of-band record of each tool call: CLIs via the shim, MCP via mcp-proxy
@@ -51,11 +56,13 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 
 ## Study inputs
 
+- purpose: what the study answers — e.g. where a tool's interface trips AUTs; which loadout does the items best, cheapest or fastest
+- outcomes: those the purpose reads, the primary one named up front — e.g. pass rate, tokens, `priced_usd`, wall time, use_rate, errors, post-help attempts
 - tools: the target, plus any alternatives — CLIs and/or stdio MCP servers; Linux executables (the rig's containers run Linux)
 - environment:
   - a rig image variant — man pages, extra packages, hidden or removed commands, AUT shell (`rig/README.md`)
   - work-dir files — fixtures, a project-instructions file (`rig start --file`)
-  - the network — the runner's API hosts only, by default; a target needing more: `rig start --allow-host` (`rig/README.md`)
+  - the network — the runner's API hosts only, by default; a tool needing more: `rig start --allow-host` (`rig/README.md`)
   - trace in place what the AUT may use instead of the tools
 - runner(s): `rig/runners/*/`, or the in-process subagent (`subagent-runner.md`) — those with credentials at hand (Credentials below)
 - model per runner: the latest model of the chosen tier (cheapest first) — where to look: Models and prices
@@ -77,7 +84,7 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 
 ## Study shape
 
-1. the target: a Linux build of the source under study — build it fresh yourself where you can
+1. the tools: each copied-in one a Linux build of its source — build it fresh yourself where you can
    - built in a container: output under the engine's shared folders, or `docker cp` it out — elsewhere it lands in the engine's VM
    - a prebuilt one has no general check against the source — rebuilding is the check; short of that, a revision its version output names, or the user's word — the report says which
    - your own runs of it — exploring, grading: `rig exec`, the Linux it was built for
@@ -86,7 +93,7 @@ Probe a CLI for UX problems: agents-under-test (AUTs) use it; orchestrator obser
 3. per run, one rig session in its own dir under a session root (e.g. `$TMPDIR/vivi-<id>/`), labelled with its levels (`rig start --label`) — commands: `rig/README.md`
 4. sanity probes; abort on fail
 5. eval the selected mode(s) — in batches, a pilot first (Design)
-6. **post-eval: each turn meant to use the CLI — not sanity probes or a turn after revoke — has `turn.json` `.by_tool[<CLI_NAME>] > 0` (CLI) or `.mcp_calls > 0` (MCP)** — else the AUT never reached it, or bypassed the shim (transcript shows which); no signal on CLI use
+6. **post-eval: each turn meant to use a tool — not sanity probes, a no-tools arm, or a turn after revoke — has `turn.json` `.by_tool[<CLI_NAME>] > 0` (CLI) or `.mcp_calls > 0` (MCP)** — else the AUT never reached it, or bypassed the shim (transcript shows which); no signal on its use
 7. summarise (`scripts/summarize`); report
 
 ## Design
@@ -99,15 +106,15 @@ _Crafting_:
 - state the weighting in the report
 - difficulty from composition (common parts, combined) or a plausible wrong prior, not obscurity — obscure items over-sample rare needs and thinly documented corners
 
-_Crafting order_ — items precede the CLI knowledge that would taint them:
+_Crafting order_ — items precede the tool knowledge that would taint them:
 
-- by default, craft before any `--help` / source read; brief the user, confirm "no CLI runs yet" — delegated orchestrators put the items in their report instead
-- a mode whose items are crafted after exploring the CLI says so; craft the other selected modes' items before that exploration
+- by default, craft before any `--help`, tool-list or source read; brief the user, confirm "no tool runs yet" — delegated orchestrators put the items in their report instead
+- a mode whose items are crafted after exploring the tool says so; craft the other selected modes' items before that exploration
 
-_Question sets_ — items on the CLI's surface:
+_Question sets_ — items on one tool's surface:
 
-- CLI-surface ("which invocation lists X?"), not domain ("what does X do?")
-- 3–6 covering top-level shape + common flags
+- surface ("which invocation lists X?", "which tool call…"), not domain ("what does X do?")
+- 3–6 covering top-level shape + common flags or tools
 - same set across AUTs in a study — cross-runner answers triangulate
 - do **not** mention a "don't know" / abstain option — neither advertise it nor forbid it. AUTs under-evaluate their own knowledge under uncertainty and over-abstain when given the out, suppressing answers that would have been correct
 
@@ -162,23 +169,23 @@ Pair with a spend cap where the runner has one (runner docs), generous enough fo
 
 Sizing:
 
-- few targeted probes: 10–15, room for the AUT to recover from dead-ends
+- few targeted sessions: 10–15, room for the AUT to recover from dead-ends
 - large-scale cross-runner: 4–6, mostly a rate-limit / cost cap
 
-**Budget as signal** — tight caps force prioritization: what the AUT explores first, what it guesses. Cross-AUT divergence under tight caps surfaces what the CLI makes (un)discoverable. Vary the cap across AUTs in a study to amplify.
+**Budget as signal** — tight caps force prioritization: what the AUT explores first, what it guesses. Cross-AUT divergence under tight caps surfaces what a tool makes (un)discoverable. Vary the cap across AUTs in a study to amplify.
 
 ## Anti-leak rules
 
-AUT is **always** told the CLI's name and that it's on PATH — by the prompt, or by a channel its mode names. UX probe of a known CLI, not discovery.
+AUT is **always** told each tool it has — a CLI's name and that it's on PATH; an MCP server's name — by the prompt, or by a channel its mode names. A study of known tools, not of discovery.
 
 Orchestrator **may** say:
 
-- CLI name
-- that it's on PATH
+- a tool's name
+- a CLI: that it's on PATH
 - one-sentence purpose
 - mode framing
 
-Orchestrator **must not** feed, quoted or paraphrased — collapses the help-legibility signal:
+Orchestrator **must not** feed, quoted or paraphrased — the tool itself must teach its use; a feed measures the feed:
 
 - `--help` text
 - README, docs, or schema dumps
@@ -187,20 +194,22 @@ Orchestrator **must not** feed, quoted or paraphrased — collapses the help-leg
 - MCP tool names, arguments, schemas — the client's tool list at connect is the server's `--help`
 - expectations
 
+Exception: a feed that is itself a level under study — e.g. a docs file in the work dir vs none: an environment level, identical across the sessions at it.
+
 Also:
 
-- AUT learns surface only via `--help`, error messages, trials etc.
+- AUT learns surface only via the tool — `--help`, the MCP tool list, error messages, trials etc.
 - rig AUTs see the container only — limits: `rig/README.md` "What the AUT sees"
 - subagent runners may not be isolatable; baseline leakage = documented variation
 - AUTs may write artifact files instead of returning inline (varies by system prompt + item framing) — when reporting, capture both `final.txt` and `turn-N/work/`
-- AUTs may inspect the PATH entry (`which`, `file`, `head`) and read the shim: probe mechanics leak, budget reset included
+- AUTs may inspect the PATH entry (`which`, `file`, `head`) and read the shim: trace mechanics leak, budget reset included
   - observation, not failure
   - `turn.json` `.probe_aware > 0` flags it (heuristic)
   - file reads never reach the trace — check runner transcripts (incl. for budget tampering)
 
 ## Sanity-check probes
 
-Cheap: one rig run per runner, with the eval's runner flags and a small `--max-invocations`. Skip eval if any fail.
+Cheap: one rig run per runner — and per tool arm — with the eval's runner flags and a small `--max-invocations`. Skip eval if any fail.
 
 - **reachability + model** *(required)*
   - trivial prompt; it answers, no faults — a listed id can still be refused, or run degraded (runner docs)
@@ -285,19 +294,21 @@ A wedged script ties up an orchestrator's bash slot and does not self-clean when
 
 ## Report
 
-Orchestrator shapes; a file in the study dir — inline instead where the harness refuses the write. Surfaces:
+Orchestrator shapes; a file in the study dir — inline instead where the harness refuses the write. Surfaces what the purpose asks — e.g.:
 
-- clusters of similar mistakes across AUTs
-- naming friction; misused flags/subcommands
-- token waste in `--help`
-- capabilities AUT guessed at (undiscoverable)
-- surface inconsistencies (X is flag here, positional there)
+- a tool's UX:
+  - clusters of similar mistakes across AUTs
+  - naming friction; misused flags, subcommands, MCP tools
+  - token waste in `--help` or tool schemas
+  - capabilities AUT guessed at (undiscoverable)
+  - surface inconsistencies (X is flag here, positional there)
+- a comparison: each outcome per level of the compared factor — the differences, with intervals (Numbers, below); where they come from — items, AUT configs
 
-Provenance, in every report — the skill's revision, and the target's:
+Provenance, in every report — the skill's revision, and the tools':
 
 - rig sessions: `rig_revision` (`session.json`, summaries); several across the study → which sessions ran which
 - otherwise: `git describe --always --dirty` at the skill root
-- the target: source revision, binary sha256, how the two were tied (Study shape); several digests → which sessions ran which
+- each copied-in tool: source revision, binary sha256, how the two were tied (Study shape); several digests → which sessions ran which
 
 Tables, in every report (recipes: Trace and analysis):
 
@@ -315,15 +326,15 @@ Numbers:
     - pairs from one session's items are clustered: p is nominal — say so, or pair session-level scores
 - design changes between batches
 
-## Proposing CLI changes
+## Proposing tool changes
 
-A probe surfaces patterns. Proposing a CLI change from those patterns is a separate step with its own discipline.
+A study surfaces patterns. Proposing a tool change from those patterns is a separate step with its own discipline.
 
 Before proposing:
 
-- read `--help` yourself — confirm the AUT actually saw what you think it saw
-- check the change is **sound on independent merits** (UX, consistency, principle), not just "agents do better with it" — protects against modeling accidental model behaviour as a real CLI problem
-- agent ergonomics is one input among many; weigh against maintainer cost, surface stability, existing CLI conventions
+- read its surface yourself — `--help`, the MCP tool list — confirm the AUT actually saw what you think it saw
+- check the change is **sound on independent merits** (UX, consistency, principle), not just "agents do better with it" — protects against modeling accidental model behaviour as a real tool problem
+- agent ergonomics is one input among many; weigh against maintainer cost, surface stability, existing conventions (CLI, MCP)
 
 When A/B testing a change:
 
@@ -332,7 +343,7 @@ When A/B testing a change:
 
 ## Continuity
 
-Each study self-contained. Artifact = committed CLI change, not transcript. Re-probe after a change.
+Each study self-contained. Artifact = the report, and any tool change it led to — not transcripts. Re-run after a change.
 
 ## Files
 

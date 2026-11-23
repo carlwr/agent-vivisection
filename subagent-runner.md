@@ -37,7 +37,7 @@ Each Bash call that invokes the tool must also export the shim's env vars
 (Required for the shim to function. Don't reason about them.)
 ```
 
-The path leaks; CLI behaviour does not — probe principle still holds.
+The path leaks; CLI behaviour does not — the anti-leak rules still hold.
 
 Env not routed: the AUT resolves `<cli-name>` against the harness PATH (often a different same-named binary), the trace stays empty, the report still looks plausible. An empty trace after the run catches it; diagnose with `command -v <cli-name>` as the AUT would run it.
 

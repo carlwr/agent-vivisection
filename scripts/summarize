@@ -30,9 +30,9 @@ reports it; null: not listed.
 exits; faults, all turns'; the rest merged over turns: numbers added, lists
 joined, dicts merged key by key, true if any turn's is.
 
-Post-help calls are informed attempts: the primary signal for what an AUT
-tries given the docs. Pre-help calls are guesses; an AUT that never asks for
-help leaves little post-help signal.
+Post-help calls are informed attempts: what an AUT tries given the docs.
+Pre-help calls are guesses; an AUT that never asks for help leaves little
+post-help signal.
 
 Usage: summarize [--prices FILE] [--sessions] SESSION_DIR... > out.jsonl
 """

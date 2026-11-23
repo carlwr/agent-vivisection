@@ -55,7 +55,7 @@ Reasoning effort: pass-through `-c model_reasoning_effort=LEVEL`; the stream doe
 
 ## Caveats
 
-- the default system prompt pushes toward writing files and patches; pure-CLI probes need explicit suppression in the prompt — `Do not write any files. Do not propose code patches. Run shell commands only and report findings.` (soft framing alone fails)
+- the default system prompt pushes toward writing files and patches; sessions meant only to run tools and report need explicit suppression in the prompt — `Do not write any files. Do not propose code patches. Run shell commands only and report findings.` (soft framing alone fails)
 - parallel tool calls: trace order interleaves
 - stderr carries informational notices; ignore for structured signal
 - `usage.json`: `model_calls` and `cost_usd` not reported; `stop` is the last turn event's type

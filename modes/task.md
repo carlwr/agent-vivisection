@@ -1,6 +1,6 @@
 # Mode: task
 
-The AUT does a domain task needing the CLI; the signal is the journey — attempts, dead-ends, retries — not just completion.
+The AUT does a domain task needing its tools; the signal is the journey — attempts, dead-ends, retries — not just completion.
 
 ## Items
 
@@ -10,5 +10,5 @@ Domain items (`SKILL.md` §"Design").
 
 - *what they tried* — failed attempts, retries, dead-ends
 - a fumble-but-finished completion is more informative than a clean one
-- completion itself is secondary — an eval of interfaces inverts this (`methods/comparative-arms.md`)
+- completion itself is secondary — a method may re-rank: a comparison of loadouts reads completion or cost first (`methods/comparative-arms.md`)
 - *post-help* attempts are the strongest signal (`scripts/summarize`)
