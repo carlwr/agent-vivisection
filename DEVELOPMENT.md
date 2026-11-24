@@ -8,28 +8,13 @@ Python, stdlib only: no dependencies, runtime or dev.
 
 Paths below: from the repo root; commands run there.
 
-## Why Python, stdlib only
-
-- files are copied into containers and run as is: nothing to install or pin, on the host or in the image
-- the rig is OS plumbing — `flock`, `select` on stdin, tar, subcommand CLIs — all in Python's stdlib; Node lacks most, needing deps or workarounds
-- Node's non-blocking stdio: a hazard for a shim that must pass I/O through untouched
-- types don't decide it: checking needs a toolchain either way; dataclass records carry most of the benefit
-
-## Python versions
-
-- host — `skills/agent-vivisection/rig/rig`, `skills/agent-vivisection/scripts/`, `test/`: Python ≥3.11 (`pyproject.toml` `requires-python`)
-  - those importing `skills/agent-vivisection/rig/lib/` check it at start: the guard before their `sys.path.insert` — a new one copies it
-- container — `skills/agent-vivisection/rig/lib/`, the adapters: Debian trixie's python3 (3.13), from `skills/agent-vivisection/rig/image/Dockerfile`'s base
-  - `skills/agent-vivisection/rig/lib/`'s modules run on both
-- dev: `.python-version` pins the floor, 3.11 — `uv run` provides it, downloading it if missing
-
 ## Tools
 
 On PATH:
 
 - uv
-- ruff, pyright — any recent version; rules and settings in `pyproject.toml`
-- docker — for `test/run` only (`skills/agent-vivisection/rig/README.md`, Requirements)
+- ruff, pyright — any recent version
+- docker — for `test/run` only
 
 ## Checks
 

@@ -1,7 +1,7 @@
 [project]
 name = "agent-vivisection"
 version = "0"
-# the host's floor; no dependencies, other versions: DEVELOPMENT.md
+# the host's floor; no dependencies
 requires-python = ">=3.11"
 
 [tool.ruff]
