@@ -61,6 +61,8 @@ class Usage:
     cache_write_tokens: int | None = None
     reasoning_tokens: int | None = None
     cost_usd: float | None = None
+    # not normalized: each runner's own unit (its README) — compare within
+    # a runner only
     model_calls: int | None = None
     stop: str | None = None  # runner-native stop reason
 

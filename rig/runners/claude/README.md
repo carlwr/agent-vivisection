@@ -56,6 +56,7 @@ Cache reads grow with model calls: each re-reads the prefix — tool schemas, co
 
 - cost: reported as the session's running total — on a resumed turn the adapter subtracts the previous turn's (kept in the state dir)
 - token counts: per turn, as reported
+- `model_calls`: the result event's `num_turns` — the CLI's own count of its agent-loop turns
 
 ## Rate limits
 

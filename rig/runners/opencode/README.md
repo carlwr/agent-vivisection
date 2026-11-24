@@ -46,4 +46,4 @@ Flags besides the adapter's `--tools` reach `opencode run`, e.g. `--variant LEVE
 - unknown flags parse silently: a renamed pass-through flag keeps "working" without effect — check `opencode run --help`
 - a bad model id: one error event, exit 0, no agent turns — check `final.txt` / `usage.json`
 - no spend cap — `rig turn --timeout` bounds spend; agent `steps` is soft, so unused: past it a prompt asks for an answer, tools stay on (seen: deepseek flash at `steps` 2 called it an injection, made 7 model calls)
-- `final.txt`: the last text event; `usage.json` sums step events
+- `final.txt`: the last text event; `usage.json` sums step events, its `model_calls` counts them
