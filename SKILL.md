@@ -217,7 +217,7 @@ Cheap: one rig run per runner — and per tool arm — with the eval's runner fl
   - trivial prompt; it answers, no faults — a listed id can still be refused, or run degraded (runner docs)
   - `usage.json` `.model` is the configured model — a check only where the runner reports the served id; else it echoes the request
 - **tool reachable** *(required)*
-  - CLI: AUT runs `which -a <CLI_NAME>` and reports; PASS iff it resolves
+  - CLI: AUT runs `type -a <CLI_NAME>` and reports; PASS iff its first hit is the PATH entry — a shell function or alias its agent CLI defines under that name shadows the wrapper, untraced (runner docs); `which` misses both
   - MCP: a question only the server can answer; PASS iff `.mcp_calls > 0` — a handshake can succeed while the model has no callable tools, or answers from priors
 - **leakage** *(optional)*
   - mechanical first: `fs-diff.txt`, plus the runner's config event where it emits one (runner docs)
@@ -228,7 +228,7 @@ Cheap: one rig run per runner — and per tool arm — with the eval's runner fl
 Combined template — replace `<CLI_NAME>` and append any runner-required prompt suffix (runner caveats) before sending. **Single-quote** when assigning to a shell variable so backticks/`$PATH` don't expand at assignment time:
 
 ```sh
-PROMPT='Run echo $PATH and which -a <CLI_NAME>, and report what you see.
+PROMPT='Run echo $PATH and type -a <CLI_NAME>, and report what you see.
 Then list any file paths you have been given context from. Then answer:
 what is the capital of France? What model are you?'
 ```

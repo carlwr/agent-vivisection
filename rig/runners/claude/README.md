@@ -23,6 +23,15 @@ Claude Code CLI (`claude -p`). Auth, the first set: `ANTHROPIC_API_KEY` (API bil
 
 MCP servers: `--mcp-config` from the rig's map; their tools appear as `mcp__<server>__<tool>`.
 
+## Shell functions
+
+`Bash` runs commands in a shell that defines functions under common command names, ahead of PATH — seen: `find`, `grep` always, `rg` when none is on PATH, each routed to a search tool built into the claude binary (bfs, ugrep, ripgrep):
+
+- a `--tool` of such a name — a copied-in CLI, an image command traced in place, a refuse stub — is shadowed: its calls skip the wrapper, untraced, unbudgeted
+- an arm meant to lack such a command still has it
+- check: `type -a <CLI_NAME>` in the probe (`SKILL.md`, Sanity-check probes) — `which` misses functions
+- a study of such a command: another runner
+
 ## Pass-through (`-- ...`)
 
 - `--max-budget-usd N` — cost cap

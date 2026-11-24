@@ -76,6 +76,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - the network — HTTPS to its runner's API hosts only: Network, below
 - the trace mechanics, if it looks: a tool's PATH entry is a wrapper naming the shim and the real binary; running that binary directly bypasses the trace (check transcripts)
   - an image command traced in place keeps its own path: called by it, the wrapper is bypassed
+  - shell functions or aliases its agent CLI defines come before PATH: one under a tool's name bypasses the wrapper (seen: claude — its README)
 - MCP servers through its agent CLI only — launched via `lib/mcp-proxy`, binaries off PATH
 - its runner's credentials — the agent CLI runs as the AUT's user
   - the rig redacts their values from copied-out files; `turn.json` lists hits
