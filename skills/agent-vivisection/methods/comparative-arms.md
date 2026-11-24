@@ -36,7 +36,7 @@ Where the environment is itself a factor (a man page or an interpreter present o
 Arm-1 must have **no shell-execution tool**: an AUT with a generic `bash` tool executes the item to compute the answer rather than predicting from priors — "knowledge" collapses into "knowledge + execution", erasing the comparative signal.
 
 - enforce: `rig turn --no-tools` where the runner supports it (runner docs); elsewhere forbid in the prompt
-- detect: transcript tool calls containing substrings of the item's expression (`scripts/commands --grep`); flag such runs (e.g. `PASS_CHEAT`), not counted toward arm-1 success
+- detect: transcript tool calls containing substrings of the item's expression (`scripts/commands.py --grep`); flag such runs (e.g. `PASS_CHEAT`), not counted toward arm-1 success
 
 For synthesis items (write a one-liner), testing by execution is part of the item, not cheating; pure prediction applies to prediction items ("what does this print?").
 
@@ -55,7 +55,7 @@ Option 3 is the practical default: run the full matrix, report bucket-K with a c
 
 ## Cost comparison
 
-Per-turn cost outcomes (`scripts/summarize`):
+Per-turn cost outcomes (`scripts/summarize.py`):
 
 - tokens: `cache_miss`, the uncached input (the rig's README) — cache hits are near-free across providers; total prompt tokens overstate real cost when the runner's per-call overhead is heavy and reused
 - dollars: `priced_usd` (`--prices`) — one price basis across runners
@@ -109,7 +109,7 @@ An eval of which loadout gets the item done ranks completion first, whatever a m
 - an environment arm with no prompt hint (resource installed, never mentioned) separates "available" from "used": at a low use_rate it measures the knowledge arm
 - a hit cap, a round cap, a missing final: failures of the arm, reported apart
 - an arm without the interpreter: `--remove` it (The arms, above); attempts to fetch it (package mirrors, source hosts) are refused, counted in `egress_denied`
-- paired comparisons on (AUT config, item, replicate): `scripts/tabulate --pair`
+- paired comparisons on (AUT config, item, replicate): `scripts/tabulate.py --pair`
 
 ## Round-budget exhaustion as a failure mode
 

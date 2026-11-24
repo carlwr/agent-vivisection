@@ -47,7 +47,7 @@ Agents-under-test (AUTs) use tools — CLIs, stdio MCP servers — in isolated s
 - **budget** — tool calls allowed per tool and turn
 - **revoke** — remove a tool between turns: the rug-pull
 - **sanity probe** — a cheap run checking the setup before eval
-- **fault** — a sign a turn did not run as meant (`scripts/summarize`)
+- **fault** — a sign a turn did not run as meant (`scripts/summarize.py`)
 
 ## Study inputs
 
@@ -84,12 +84,12 @@ Agents-under-test (AUTs) use tools — CLIs, stdio MCP servers — in isolated s
    - a prebuilt one has no general check against the source — rebuilding is the check; short of that, a revision its version output names, or the user's word — the report says which
    - your own runs of it — exploring, grading: `rig exec`, the Linux it was built for
    - provenance: the source's revision; the binary's sha256 — `session.json` `.tools`, summaries `tool_sha256`
-2. image: `rig/rig build`, `--refresh` for newer agent CLIs — `rig start` names a build missing or stale
+2. image: `rig/rig.py build`, `--refresh` for newer agent CLIs — `rig start` names a build missing or stale
 3. per run, one rig session in its own dir under a session root (e.g. `$TMPDIR/vivi-<id>/`), labelled with its levels (`rig start --label`) — commands: `rig/README.md`
 4. sanity probes; abort on fail
 5. eval the selected mode(s) — in batches, a pilot first (Design)
 6. **post-eval: each turn meant to use a tool — not sanity probes, a no-tools arm, or a turn after revoke — has `turn.json` `.by_tool[<CLI_NAME>] > 0` (CLI) or `.mcp_calls > 0` (MCP)** — else the AUT never reached it, or bypassed the shim (transcript shows which); no signal on its use
-7. summarise (`scripts/summarize`); report
+7. summarise (`scripts/summarize.py`); report
 
 ## Design
 
@@ -240,9 +240,9 @@ Per turn: `trace.jsonl` (CLI) and `mcp-trace.jsonl` (MCP). Their contract, for a
 - bodies (`stdin`/`stdout`/`stderr`) and `parent_cmd` are untruncated — bound what reaches context
 - `jq -r` un-escapes: raw control bytes / ANSI reach the consumer — strip before a terminal or grep (`tr -d '\000-\010\013-\037'`)
 
-`scripts/summarize SESSION...`: one JSONL record per turn (`--sessions`: per session) — identity, usage, faults, trace-derived signals; fields: its header. Aggregate across turns from there; check `faults` before counting a turn.
+`scripts/summarize.py SESSION...`: one JSONL record per turn (`--sessions`: per session) — identity, usage, faults, trace-derived signals; fields: its header. Aggregate across turns from there; check `faults` before counting a turn.
 
-`scripts/commands SESSION...`: every shell command the AUT ran, from its transcripts — traced or not; `--grep REGEX` finds an AUT reaching for what its environment lacks (a removed command, a download). Refused network requests: `egress_denied`.
+`scripts/commands.py SESSION...`: every shell command the AUT ran, from its transcripts — traced or not; `--grep REGEX` finds an AUT reaching for what its environment lacks (a removed command, a download). Refused network requests: `egress_denied`.
 
 Recipes — starting points, to adapt:
 
@@ -256,7 +256,7 @@ jq -r --arg cli "$cli" 'select((.refused | not) and .argv[0] == $cli)
 jq -c 'select(.exit != 0) | {argv, stderr: .stderr[:200]}' < "$trace"
 
 # the AUT's shell lines, by their tail — what parent_cmd holds, and when it is
-# the harness's line instead: the trace schema; every command the AUT ran: `scripts/commands`
+# the harness's line instead: the trace schema; every command the AUT ran: `scripts/commands.py`
 jq -r '.parent_cmd[-300:]' < "$trace"
 
 # MCP tool calls, refused ones marked
@@ -265,11 +265,11 @@ jq -r 'select(.dir == "c2s" and .msg.method? == "tools/call")
   < "$mcp_trace" | sort | uniq -c | sort -rn
 
 # sessions per cell: AUT configs × labelled levels (label keys: the study's)
-scripts/summarize --sessions "$root"/*/ | scripts/tabulate - --by runner,model --cols labels.arm,labels.env
+scripts/summarize.py --sessions "$root"/*/ | scripts/tabulate.py - --by runner,model --cols labels.arm,labels.env
 
 # cost per AUT config: $ per session, mean and total; median uncached input and wall time
-scripts/summarize --sessions --prices prices.json "$root"/*/ \
-  | scripts/tabulate - --by runner,model --mean priced_usd --sum priced_usd --median usage.cache_miss --median wall_s
+scripts/summarize.py --sessions --prices prices.json "$root"/*/ \
+  | scripts/tabulate.py - --by runner,model --mean priced_usd --sum priced_usd --median usage.cache_miss --median wall_s
 ```
 
 ## Orchestrator script hygiene
@@ -312,13 +312,13 @@ Tables, in every report (recipes: Trace and analysis):
 - **sessions per cell** — AUT configs × the other factors' levels, with totals; faulted sessions counted apart, by fault
 - **cost per AUT config** — $ per session (or per 1,000), per arm or mode; sessions per $1; median input tokens, total and uncached; median wall time; spend in total
   - shows which configs are cheap for statistics — input to the next study's replicates
-  - prices: list, as of the study — Models and prices; `--prices` format: the `scripts/summarize` docstring; a free-tier key costs $0 (Credentials)
+  - prices: list, as of the study — Models and prices; `--prices` format: the `scripts/summarize.py` docstring; a free-tier key costs $0 (Credentials)
   - `usage.json`: its fields, and which compare across rig runners — `Usage` in `rig/lib/runner.py`; subagent runners may not expose usage
 
 Numbers:
 
 - every rate, share or median with its n — `k/n` in the table, or a click away (a details view): "20%" may be 1/5 or 100/500
-- an interval or a test beside each claimed difference (`scripts/tabulate`)
+- an interval or a test beside each claimed difference (`scripts/tabulate.py`)
   - comparing variants (arms, an A/B'd change): consider a paired-comparisons table, p per pair (`--pair`)
     - pairs from one session's items are clustered: p is nominal — say so, or pair session-level scores
 - design changes between batches
@@ -347,14 +347,14 @@ Each study self-contained. Artifact = the report, and any tool change it led to 
 Each file says what it is (script header, schema description, README).
 
 - `rig/`
-- `scripts/summarize`
+- `scripts/summarize.py`
 - `modes/`, `methods/` — read the selected files only (Study inputs)
 - `subagent-runner.md`
 
 Helpers — optional, for many sessions:
 
-- `scripts/batch`: planned rig sessions in parallel, resumable
-- `scripts/tabulate`: JSONL rows as tables — rates with n and interval, medians, pivots, paired comparisons
+- `scripts/batch.py`: planned rig sessions in parallel, resumable
+- `scripts/tabulate.py`: JSONL rows as tables — rates with n and interval, medians, pivots, paired comparisons
 
 ## Credentials
 
@@ -389,7 +389,7 @@ Rules:
 
 - never read a value into context, shell history or files — no `echo`, `env` dump, prefix or partial print; existence checks only
 - names are not sensitive; values are
-- hand a credential to the rig by reference — `NAME=$SOURCE_VAR rig/rig turn ...`, or exported within one shell block — never as a literal
+- hand a credential to the rig by reference — `NAME=$SOURCE_VAR rig/rig.py turn ...`, or exported within one shell block — never as a literal
 
 ## Models and prices
 

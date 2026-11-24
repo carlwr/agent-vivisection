@@ -11,7 +11,7 @@ matching it (Python re, searched).
 Runners: claude, codex, deepseek, opencode — transcript formats as the rig
 copies them out; a turn whose format is not recognized yields nothing.
 
-Usage: commands [--grep REGEX] SESSION_DIR... > out.jsonl
+Usage: commands.py [--grep REGEX] SESSION_DIR... > out.jsonl
 """
 import json
 import re

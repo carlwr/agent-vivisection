@@ -3,7 +3,7 @@
 newline-delimited JSON-RPC both ways and appends every message to a JSONL
 trace. Past the budget, a `tools/call` is answered with a tool error instead.
 
-Usage: mcp-proxy --name NAME --trace FILE [--cap N] -- SERVER [ARGS...]
+Usage: mcp-proxy.py --name NAME --trace FILE [--cap N] -- SERVER [ARGS...]
 
 Record: mcp-trace.schema.json, beside this file. Server stderr:
 FILE.NAME.stderr.

@@ -10,14 +10,13 @@ Fixtures: fixtures/<runner>/turn-N/, recorded turns as the rig copied them
 out — the transcript, and final.txt and usage.json as the adapter made them.
 Re-record after a runner's transcript format changes: a cheap 2-turn
 session, the second turn continuing the first, with test/tool and
-test/mcp-server as its tools; keep each turn's transcript.jsonl, final.txt
+test/mcp-server.py as its tools; keep each turn's transcript.jsonl, final.txt
 and usage.json.
 
-Usage: adapters
+Usage: adapters.py
 """
 import base64
 import email.message
-import importlib.machinery
 import importlib.util
 import io
 import json
@@ -51,13 +50,12 @@ def check(ok, what):
 
 
 def adapter(name):
-    """runners/NAME/adapter as a module; its main left unrun."""
-    path = RIG / "runners" / name / "adapter"
-    loader = importlib.machinery.SourceFileLoader(f"{name}_adapter", str(path))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec  # a loader given
+    """runners/NAME/adapter.py as a module; its main left unrun."""
+    path = RIG / "runners" / name / "adapter.py"
+    spec = importlib.util.spec_from_file_location(f"{name}_adapter", path)
+    assert spec and spec.loader  # a .py path given
     module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    spec.loader.exec_module(module)
     return module
 
 
@@ -124,14 +122,14 @@ class Api:
 
 def deepseek_turn(tmp, api, n=1, extra=()):
     """Run the deepseek adapter's main against `api` as turn n of the
-    session in tmp; its exit code and out dir. MCP: test/mcp-server as
+    session in tmp; its exit code and out dir. MCP: test/mcp-server.py as
     `echo`."""
     out = TurnDir.of(tmp / "out", n)
     prompt, mcp, work = tmp / "prompt.txt", tmp / "mcp.json", tmp / "work"
     work.mkdir(parents=True, exist_ok=True)
     prompt.write_text("go")
     mcp.write_text(json.dumps({"echo": {"command": sys.executable,
-                                        "args": [str(T / "mcp-server")]}}))
+                                        "args": [str(T / "mcp-server.py")]}}))
     argv = ["adapter", "--model", "deepseek-test", "--prompt-file", prompt,
             "--out-dir", out.path, "--mcp", mcp, "--timeout", "60",
             *(["--continue"] if n > 1 else []), "--", "--retries", "1",

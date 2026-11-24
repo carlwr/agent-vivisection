@@ -59,7 +59,7 @@ PY = [str(ROOT / "bin/python3"), "-E", "-s"]
 
 MCP_CALL = f"""\
 #!/bin/sh
-exec {" ".join(PY)} {LIB / "mcp-call"} "$@"
+exec {" ".join(PY)} {LIB / "mcp-call.py"} "$@"
 """
 
 WRAPPER = """\
@@ -235,7 +235,7 @@ def find_adapter(runner):
     if "/" in runner:
         adapter = Path(runner)
     else:
-        adapter = RIG / "runners" / runner / "adapter"
+        adapter = RIG / "runners" / runner / "adapter.py"
     if not adapter.is_file():
         raise RigError(f"unknown runner: {runner}")
     return adapter
@@ -371,7 +371,7 @@ def container_name(sdir):
 
 def wrapper(name, real):
     return WRAPPER.format(name=name, real=real, turn_env=TURN_ENV,
-                          py=" ".join(PY), shim=LIB / "shim")
+                          py=" ".join(PY), shim=LIB / "shim.py")
 
 
 def lib_files():
@@ -385,7 +385,7 @@ def lib_files():
 def session_files(adapter, system_prompt, tools):
     """What a session copies in, root-owned: the AUT can run, not modify."""
     files = lib_files()
-    files[LIB / "adapter"] = (adapter.read_bytes(), 0o755)
+    files[LIB / "adapter.py"] = (adapter.read_bytes(), 0o755)
     if system_prompt:
         files[SYSTEM_PROMPT] = (system_prompt.read_bytes(), 0o644)
     for name, tool in tools.items():
@@ -454,7 +454,7 @@ def mcp_map(session, out, cap):
     """The turn's MCP servers, each behind mcp-proxy, as {name: {command,
     args}}; adapters translate it."""
     def proxied(name):
-        return [*PY[1:], LIB / "mcp-proxy", "--name", name,
+        return [*PY[1:], LIB / "mcp-proxy.py", "--name", name,
                 "--trace", out.mcp_trace, "--cap", cap,
                 "--", TOOLS / name]
 
@@ -480,7 +480,7 @@ def run_adapter(session, out, names, args):
     """The adapter's exit code; its output passes through. Credentials are
     forwarded by name: values stay off argv."""
     cmd = ["docker", "exec", *flags("-e", names), session.container,
-           *PY, LIB / "adapter", "--model", session.model,
+           *PY, LIB / "adapter.py", "--model", session.model,
            "--prompt-file", PROMPT, "--out-dir", out.path,
            "--timeout", args.timeout, "--mcp", MCP_MAP]
     if session.turns:
@@ -652,7 +652,7 @@ def start(args):
             raise RigError("image tools found before their wrapper on PATH: "
                            + ", ".join(lost))
         info = json.loads(docker("exec", session.container, *PY,
-                                 LIB / "adapter", "--info", "--model",
+                                 LIB / "adapter.py", "--info", "--model",
                                  args.model))
         session.runner_version = info["version"]
         session.runner_env = info["env"]
@@ -677,9 +677,10 @@ def start_egress(egress):
     session's — the AUT reaches it by name."""
     proxy = egress["proxy"]
     docker("create", "--init", "--name", proxy, BASE, *PY,
-           LIB / "egress", "--port", EGRESS_PORT, "--log", EGRESS_LOG,
+           LIB / "egress.py", "--port", EGRESS_PORT, "--log", EGRESS_LOG,
            *flags("--allow", egress["allow"]))
-    put(proxy, {LIB / "egress": ((RIG / "lib/egress").read_bytes(), 0o755)})
+    put(proxy, {LIB / "egress.py": ((RIG / "lib/egress.py").read_bytes(),
+                                    0o755)})
     docker("network", "connect", "--alias", EGRESS_HOST, egress["network"],
            proxy)
     docker("start", proxy)

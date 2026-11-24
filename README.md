@@ -105,16 +105,16 @@ The _orchestrator_ drives the custom [_container rig_][rig] that this repo inclu
 cd skills/agent-vivisection
 
 # show help:
-rig/rig --help
-rig/rig build --help
+rig/rig.py --help
+rig/rig.py build --help
 
 # build the container image with the agent CLIs inside:
-rig/rig build
+rig/rig.py build
 
 # run a session in a fresh container:
 s=/tmp/vivi/s1  # the session's dir: created by rig, must not exist yet
 ANTHROPIC_API_KEY=$key \
-rig/rig run "$s" \
+rig/rig.py run "$s" \
   --runner          claude            \
   --model           haiku             \
   --tool            mycli=linux/mycli \

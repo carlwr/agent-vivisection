@@ -2,6 +2,8 @@
 
 Python, stdlib only: no dependencies, runtime or dev.
 
+Every Python file ends in `.py`, executables too: `.editorconfig`, ruff and pyright select by extension.
+
 ## Layout
 
 `./skills/agent-vivisection/` holds the skill — all an orchestrator reads or runs.
@@ -14,19 +16,18 @@ On PATH:
 
 - uv
 - ruff, pyright — any recent version
-- docker — for `test/run` only
+- docker — for `test/run.py` only
 
 ## Checks
 
 ```sh
 dev/check                  # ruff + pyright, all Python files
-uv run test/adapters       # the runner adapters; no docker
-uv run test/run            # the rig end to end; docker: the rig's image
+uv run test/adapters.py    # the runner adapters; no docker
+uv run test/run.py         # the rig end to end; docker: the rig's image
 ```
 
-- not plain `ruff check` or `pyright`: they miss the extension-less scripts (`dev/check`'s header)
 - the self-tests: after changing the rig — no model or credentials; what each covers and needs: its header
-- a new runner: its dir under `skills/agent-vivisection/rig/runners/`, its CLI's install in `skills/agent-vivisection/rig/image/Dockerfile`, fixtures for `test/adapters` (its header)
+- a new runner: its dir under `skills/agent-vivisection/rig/runners/`, its CLI's install in `skills/agent-vivisection/rig/image/Dockerfile`, fixtures for `test/adapters.py` (its header)
 - live — after rig changes (self-tests first), or to exercise the skill; spends API credit: agents ask first
   - cheapest models; short items that still need the tool — not answerable from memory
   - `--max-invocations` 3–5, plus the runner's spend cap where it has one (its README), else a short `--timeout`; cents in all

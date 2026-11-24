@@ -7,7 +7,7 @@ How the rig runs it: the rig's README. Plain-HTTP requests are
 refused whatever the host: the agent CLIs' APIs are HTTPS, and a refusal is
 clearer than a half-supported forward.
 
-Usage: egress --port N --log FILE [--allow HOST]...
+Usage: egress.py --port N --log FILE [--allow HOST]...
   HOST: as for `rig start --allow-host`
 """
 import argparse

@@ -23,7 +23,7 @@ Out: one JSONL record per plan, as each ends: {session, status (done |
 skipped | failed | not_started), steps: [{step, exit}], faults: {turn:
 [...]}, wall_s, stderr: the last failing step's, its tail}.
 
-Usage: batch PLAN [-j N] [--keep-going] [--max-failures N]
+Usage: batch.py PLAN [-j N] [--keep-going] [--max-failures N]
 """
 import argparse
 import json
@@ -45,7 +45,7 @@ STDERR_TAIL = 500
 
 
 def rig(*args):
-    return subprocess.run([str(RIG / "rig"), *map(str, args)],
+    return subprocess.run([str(RIG / "rig.py"), *map(str, args)],
                           capture_output=True, text=True,
                           stdin=subprocess.DEVNULL)
 

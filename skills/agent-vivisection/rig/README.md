@@ -53,7 +53,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
   - read from the caller's env at each `rig turn`, not at start
   - values redacted from copied-out files; `turn.json` `.redacted` lists the files
   - a runner's alternatives (an API key or a subscription login): the first set at the first turn, for the whole session — `session.json` `.credentials`
-- `rig exec`'s MCP client: `lib/mcp-call`
+- `rig exec`'s MCP client: `lib/mcp-call.py`
 
 ## Session dir
 
@@ -68,13 +68,13 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - the trace mechanics, if it looks: a tool's PATH entry is a wrapper naming the shim and the real binary; running that binary directly bypasses the trace (check transcripts); its looking flagged: `turn.json` `.probe_aware`
   - an image command traced in place keeps its own path: called by it, the wrapper is bypassed
   - shell functions or aliases its agent CLI defines come before PATH: one under a tool's name bypasses the wrapper — `type -a` shows it, `which` misses it (seen: claude — its README)
-- MCP servers through its agent CLI only — launched via `lib/mcp-proxy`, binaries off PATH
+- MCP servers through its agent CLI only — launched via `lib/mcp-proxy.py`, binaries off PATH
 - its runner's credentials — the agent CLI runs as the AUT's user (redaction: Usage, above)
 
 ## Network
 
 - the AUT's container: on an internal network, no route out
-- its proxy env: a sidecar running `lib/egress`, itself on the default network
+- its proxy env: a sidecar running `lib/egress.py`, itself on the default network
 - allowed: HTTPS to the runner's API hosts (its adapter's `--info`) and `rig start --allow-host`'s
 - refused: other hosts (403), plain HTTP, names outside the session network (no DNS)
 - per turn: `egress.jsonl` — every request; `turn.json` `egress_denied` — refusals, by `host:port`
@@ -85,7 +85,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 
 ## Runners
 
-`runners/<name>/adapter`, run inside the container.
+`runners/<name>/adapter.py`, run inside the container.
 
 - the contract — arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`
 - per-runner auth, models, pass-through `-- ARGS` and caveats: `runners/<name>/README.md`

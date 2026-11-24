@@ -5,7 +5,7 @@ redaction, credential alternatives, the egress filter, work-dir seeds and
 copy-out in real containers, and checks every trace record against its
 schema. Needs docker and the base image; seconds.
 
-Usage: run [--keep DIR]   (keeps the session dirs, e.g. for a look)
+Usage: run.py [--keep DIR]   (keeps the session dirs, e.g. for a look)
 """
 import hashlib
 import json
@@ -81,7 +81,7 @@ def rig(*args, input=None, env=None):
     env = {**os.environ, "RIG_TEST_SECRET": SECRET, "RIG_TEST_EXTRA": EXTRA,
            **(env or {})}
     env = {k: v for k, v in env.items() if v is not None}
-    p = subprocess.run([str(RIG / "rig"), *map(str, args)], input=input,
+    p = subprocess.run([str(RIG / "rig.py"), *map(str, args)], input=input,
                        capture_output=True, text=True, env=env)
     last_stderr = p.stderr
     return p
@@ -115,10 +115,10 @@ def main(tmp):
     sp = tmp / "system-prompt.txt"
     sp.write_text("SP-MARKER")
     s = SessionDir(tmp / "s1")
-    base = ["--runner", T / "adapter", "--model", "none"]
+    base = ["--runner", T / "adapter.py", "--model", "none"]
     tool = f"tool={T / 'tool'}"
     r = rig("start", s.path, *base, "--tool", tool,
-            "--mcp", f"echo={T / 'mcp-server'}",
+            "--mcp", f"echo={T / 'mcp-server.py'}",
             "--env", "RIG_TEST_EXTRA", "--system-prompt", sp,
             "--label", "arm=a", "--label", "rep=1")
     check(r.returncode == 0, "start")
@@ -131,7 +131,7 @@ def main(tmp):
           and bool(session.rig_revision),
           "start: runner --info, labels, rig revision recorded")
     digests = {name: hashlib.sha256((T / f).read_bytes()).hexdigest()
-               for name, f in (("tool", "tool"), ("echo", "mcp-server"))}
+               for name, f in (("tool", "tool"), ("echo", "mcp-server.py"))}
     check({n: t.sha256 for n, t in session.tools.items()} == digests,
           "start: each copied-in tool's sha256 recorded")
 
@@ -434,7 +434,7 @@ def exec_cmd():
         exit 5
     """
     r = rig("exec", "--tool", f"tool={T / 'tool'}",
-            "--mcp", f"echo={T / 'mcp-server'}", "--", "sh", "-c", script,
+            "--mcp", f"echo={T / 'mcp-server.py'}", "--", "sh", "-c", script,
             input="abc\n")
     out = r.stdout.splitlines()
     check(r.returncode == 5 and out[0] == "0 x"

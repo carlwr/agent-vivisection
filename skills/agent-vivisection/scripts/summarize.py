@@ -34,7 +34,7 @@ Post-help calls are informed attempts: what an AUT tries given the docs.
 Pre-help calls are guesses; an AUT that never asks for help leaves little
 post-help signal.
 
-Usage: summarize [--prices FILE] [--sessions] SESSION_DIR... > out.jsonl
+Usage: summarize.py [--prices FILE] [--sessions] SESSION_DIR... > out.jsonl
 """
 import json
 import shlex

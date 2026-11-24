@@ -13,7 +13,7 @@ Orchestrator's Agent tool. Cheap, fast, in-process; useful for skill iteration b
 
 Shim on the host, by hand:
 
-- scratch dir: symlink `rig/lib/shim` under the target's name
+- scratch dir: symlink `rig/lib/shim.py` under the target's name
 - per invocation: a fresh trace file; optionally a budget — env vars: the shim's header
 
 ## Invocation
