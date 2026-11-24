@@ -1,0 +1,12 @@
+{
+  "name": "agent-vivisection",
+  "description": "The agent-vivisection skill as a Claude Code plugin",
+  "owner": { "name": "carlwr" },
+  "plugins": [
+    {
+      "name": "agent-vivisection",
+      "source": "./",
+      "description": "Study how agents use CLIs and stdio MCP servers"
+    }
+  ]
+}
