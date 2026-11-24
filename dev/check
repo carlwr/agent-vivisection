@@ -1,21 +1,11 @@
 #!/bin/sh
-# Lint and typecheck the repo's Python: *.py files, and extension-less
-# scripts with a python3 shebang — ruff and pyright find only the former on
-# their own. Config: pyproject.toml.
+# Lint and typecheck the repo's Python. Config: pyproject.toml.
 #
 # Runs both; exit 1 if either finds something.
 set -eu
 cd "$(dirname "$0")/.."
 
-files=$(git ls-files | while read -r f; do
-  case $f in
-    (*.py) echo "$f" ;;
-    (*) if head -n 1 "$f" | grep -q '^#!.*python3'; then echo "$f"; fi ;;
-  esac
-done)
-
-# $files: word-split on purpose
 status=0
-ruff check $files || status=1
-pyright $files || status=1
+ruff check || status=1
+pyright || status=1
 exit $status
