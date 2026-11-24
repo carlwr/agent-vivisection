@@ -2,6 +2,12 @@
 
 Python, stdlib only: no dependencies, runtime or dev.
 
+## Layout
+
+`./skills/agent-vivisection/` holds the skill — all an orchestrator reads or runs.
+
+Paths below: from the repo root; commands run there.
+
 ## Why Python, stdlib only
 
 - files are copied into containers and run as is: nothing to install or pin, on the host or in the image
@@ -11,10 +17,10 @@ Python, stdlib only: no dependencies, runtime or dev.
 
 ## Python versions
 
-- host — `rig/rig`, `scripts/`, `rig/test/`: Python ≥3.11 (`pyproject.toml` `requires-python`)
-  - those importing `rig/lib/` check it at start: the guard before their `sys.path.insert` — a new one copies it
-- container — `rig/lib/`, the adapters: Debian trixie's python3 (3.13), from `rig/image/Dockerfile`'s base
-  - `rig/lib/`'s modules run on both
+- host — `skills/agent-vivisection/rig/rig`, `skills/agent-vivisection/scripts/`, `test/`: Python ≥3.11 (`pyproject.toml` `requires-python`)
+  - those importing `skills/agent-vivisection/rig/lib/` check it at start: the guard before their `sys.path.insert` — a new one copies it
+- container — `skills/agent-vivisection/rig/lib/`, the adapters: Debian trixie's python3 (3.13), from `skills/agent-vivisection/rig/image/Dockerfile`'s base
+  - `skills/agent-vivisection/rig/lib/`'s modules run on both
 - dev: `.python-version` pins the floor, 3.11 — `uv run` provides it, downloading it if missing
 
 ## Tools
@@ -23,28 +29,28 @@ On PATH:
 
 - uv
 - ruff, pyright — any recent version; rules and settings in `pyproject.toml`
-- docker — for `rig/test/run` only (`rig/README.md`, Requirements)
+- docker — for `test/run` only (`skills/agent-vivisection/rig/README.md`, Requirements)
 
 ## Checks
 
 ```sh
 dev/check                  # ruff + pyright, all Python files
-uv run rig/test/adapters   # the runner adapters; no docker
-uv run rig/test/run        # the rig end to end; docker: the rig's image
+uv run test/adapters       # the runner adapters; no docker
+uv run test/run            # the rig end to end; docker: the rig's image
 ```
 
 - not plain `ruff check` or `pyright`: they miss the extension-less scripts (`dev/check`'s header)
 - the self-tests: after changing the rig — no model or credentials; what each covers and needs: its header
-- a new runner: its dir under `rig/runners/`, its CLI's install in `rig/image/Dockerfile`, fixtures for `rig/test/adapters` (its header)
+- a new runner: its dir under `skills/agent-vivisection/rig/runners/`, its CLI's install in `skills/agent-vivisection/rig/image/Dockerfile`, fixtures for `test/adapters` (its header)
 - live — after rig changes (self-tests first), or to exercise the skill; spends API credit: agents ask first
   - cheapest models; short items that still need the tool — not answerable from memory
   - `--max-invocations` 3–5, plus the runner's spend cap where it has one (its README), else a short `--timeout`; cents in all
-  - `subagent-runner.md`: a first shake-down only — the rig runners exercise the skill
+  - `skills/agent-vivisection/subagent-runner.md`: a first shake-down only — the rig runners exercise the skill
   - the target's faults are study signal, not skill bugs: leave the target as is
 
 ## Skill docs
 
-What an orchestrator reads — `SKILL.md`, `modes/`, `methods/`, `subagent-runner.md`, the READMEs:
+What an orchestrator reads — in `skills/agent-vivisection/`: `SKILL.md`, `modes/`, `methods/`, `subagent-runner.md`, the READMEs:
 
 - a skills dir may reach them through a symlink: edit the physical files only
 - the reader is a competent orchestrator: say what to achieve, not each step — absolute rules only where warranted

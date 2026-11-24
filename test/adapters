@@ -33,7 +33,7 @@ from typing import Any
 from unittest import mock
 
 T = Path(__file__).resolve().parent
-RIG = T.parent
+RIG = T.parent / "skills" / "agent-vivisection" / "rig"
 if sys.version_info < (3, 11):
     sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
              f"not {sys.version.split()[0]}")

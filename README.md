@@ -79,6 +79,8 @@ For API- or subscription use, the _orchestrator_ will need access to appropriate
 The _orchestrator_ drives the custom [_container rig_][rig] that this repo includes. The rig can also be used directly by the user.
 
 ```sh
+cd skills/agent-vivisection
+
 # show help:
 rig/rig --help
 rig/rig build --help

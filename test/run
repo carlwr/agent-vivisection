@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 T = Path(__file__).resolve().parent
-LIB = T.parent / "lib"
+RIG = T.parent / "skills" / "agent-vivisection" / "rig"
+LIB = RIG / "lib"
 if sys.version_info < (3, 11):
     sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
              f"not {sys.version.split()[0]}")
@@ -80,7 +81,7 @@ def rig(*args, input=None, env=None):
     env = {**os.environ, "RIG_TEST_SECRET": SECRET, "RIG_TEST_EXTRA": EXTRA,
            **(env or {})}
     env = {k: v for k, v in env.items() if v is not None}
-    p = subprocess.run([str(T.parent / "rig"), *map(str, args)], input=input,
+    p = subprocess.run([str(RIG / "rig"), *map(str, args)], input=input,
                        capture_output=True, text=True, env=env)
     last_stderr = p.stderr
     return p
