@@ -51,6 +51,16 @@ colima stop
 
 ## Installation options
 
+### As a _Claude Code_ plugin
+
+```sh
+claude plugin install agent-vivisection --marketplace carlwr/agent-vivisection
+
+# to update it later:
+claude plugin marketplace update agent-vivisection
+claude plugin update agent-vivisection@agent-vivisection
+```
+
 ### By cloning the repo
 
 Replace the `to=` value with the path to the `skills/` directory of whatever agentic tool you use.
@@ -62,6 +72,19 @@ to=~/.claude/skills/
 git clone $repo $dir
 mkdir -p $to
 ln -s $dir/skills/agent-vivisection/ $to
+```
+
+### With the [`vercel-labs/skills`] 3rd party npm package ([skills.sh])
+
+Benefit: Can make the skill available to a multitude of different agentic tools.
+
+Drawbacks: Routes through a 3rd party package. `DISABLE_TELEMETRY=1` can be set, but there is no guarantee/enforcement that data is not collected.
+
+Install commands, and what each installs to (needs Node.js/`npx`):
+
+```sh
+npx skills add    carlwr/agent-vivisection  # current project
+npx skills add -g carlwr/agent-vivisection  # user-globally
 ```
 
 ## Model use, cost and credentials
