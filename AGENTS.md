@@ -13,6 +13,21 @@ After editing Python: `dev/check`, then the self-tests — `DEVELOPMENT.md`, Che
 
 Before editing them: `DEVELOPMENT.md`, Skill docs.
 
+## DRY: one home per fact
+
+A fact lives in one place: copies drift.
+
+- home: the narrowest place all its readers reach, e.g.:
+  - a flag: its help
+  - code's why: a comment beside it
+  - a mechanism: its component's docs
+  - a study consequence: the skill docs
+- elsewhere: drop it; point only where needed, vaguely ("the runner's README") — references go stale too
+- pointers follow dependencies: skill to rig, never back
+- the top-level README: the user's — no home for what the orchestrator needs; rarely pointed to
+- code alike: one definition; derive text where code can
+- a new or changed fact: search for copies first; collapse them
+
 ## Git; commits
 
 If making commits:
