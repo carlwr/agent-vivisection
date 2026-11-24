@@ -28,7 +28,7 @@ class TurnDir(Generic[P]):
         self.path = path
         self.prompt = path / "prompt.txt"
         self.final = path / "final.txt"  # the AUT's final message
-        self.usage = path / "usage.json"  # normalized across runners
+        self.usage = path / "usage.json"  # runner.Usage
         self.stats = path / "turn.json"  # TurnStats
         self.transcript = path / "transcript.jsonl"  # runner-native events
         self.stderr = path / "stderr.txt"  # the agent CLI's, or adapter errors
@@ -123,18 +123,16 @@ class Session:
     image_id: str
     variant: dict | None  # the image variant's spec; None: the base
     tools: dict[str, Tool]
-    # work-dir seeds: path in the work dir -> the host file or dir copied there
+    # --file's: path in the work dir -> the host file or dir copied there
     files: dict[str, str] = field(default_factory=dict)
-    env: list[str]  # credential names forwarded beyond the runner's own
-    # plain settings, not secret: in the container's env, never redacted
-    settings: dict[str, str] = field(default_factory=dict)
-    # the caller's, e.g. a matrix cell's factors; never reach the container
-    labels: dict[str, str] = field(default_factory=dict)
-    system_prompt: str | None  # replaces the runner's own
+    env: list[str]  # --env NAME's: credential names
+    settings: dict[str, str] = field(default_factory=dict)  # --env NAME=VALUE's
+    labels: dict[str, str] = field(default_factory=dict)  # --label's
+    system_prompt: str | None  # --system-prompt's text
     turns: int = 0
-    runner_version: str | None = None
-    # the rig checkout's `git describe`, a dirty tree's diff hash appended;
-    # None: not a git checkout
+    runner_version: str | None = None  # the agent CLI's, from --info
+    # the rig checkout's `git describe --always --dirty`, a dirty tree's diff
+    # hash appended; None: not a git checkout
     rig_revision: str | None = None
     # its credentials, as declared: a name, or a list of alternatives
     runner_env: list[str | list[str]] = field(default_factory=list)
@@ -173,7 +171,10 @@ class TurnStats:
     by_tool: dict[str, int]  # CLI invocations run, per tool
     mcp_calls: int  # MCP tool calls run
     refused: int  # calls refused past the budget, CLI and MCP
-    probe_aware: int  # transcript lines naming rig internals
+    # transcript lines naming rig internals: the AUT looked behind its tools
+    # (read a wrapper, the shim, rig files); a heuristic — `ls /opt` alone
+    # goes unflagged
+    probe_aware: int
     redacted: list[str]  # files a credential value was scrubbed from
     # requests the egress filter refused, {host:port: count}; None: an open
     # network

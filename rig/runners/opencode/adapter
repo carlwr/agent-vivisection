@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""rig runner adapter: opencode CLI. Credentials follow the model's provider
-(e.g. DEEPSEEK_API_KEY for deepseek/*): name them via `rig start --env`.
-
-Pass-through: `--tools LIST` (comma-separated built-in names) is the
-adapter's; the rest goes to `opencode run`."""
+"""rig runner adapter: opencode CLI — credentials, pass-through, caveats:
+its README."""
 import argparse
 import json
 import os
@@ -11,9 +8,7 @@ import os
 import runner
 from runner import Usage, dig, first, last, select, total
 
-# API hosts by provider, for the egress filter: the model's `provider/`
-# prefix; another provider's: `rig start --allow-host`. The model catalog
-# is fetched on every run.
+# the egress filter's hosts, by the model's `provider/` prefix (README)
 PROVIDER_HOSTS = {"deepseek": "api.deepseek.com",
                   "anthropic": "api.anthropic.com",
                   "openai": "api.openai.com",
@@ -50,8 +45,7 @@ def command(turn):
     p.add_argument("--tools")
     own, extra = p.parse_known_args(turn.extra)
     # MCP servers, system prompt, tools: a config file outside the AUT's
-    # work dir. A prompt replaces the provider prompt; opencode still adds
-    # its environment section.
+    # work dir (README).
     mcp = {name: {"type": "local", "command": s.argv, "enabled": True}
            for name, s in turn.mcp.items()}
     config = turn.state / "opencode.json"
@@ -59,7 +53,7 @@ def command(turn):
                                   "agent": {"build": agent(turn, own.tools)}}))
     os.environ["OPENCODE_CONFIG"] = str(config)
     # --pure: no external plugins. --auto: approve tool calls. Unknown flags
-    # parse silently — a renamed flag keeps "working" without effect.
+    # parse silently: README.
     cmd = ["opencode", "run", "--pure", "--auto", "--model", turn.model,
            "--format", "json", "--dir", str(runner.WORK)]
     if turn.cont:

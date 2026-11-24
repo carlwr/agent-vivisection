@@ -33,7 +33,7 @@ uv run rig/test/adapters   # no docker
 uv run rig/test/run        # docker: the rig's image
 ```
 
-- `dev/check` finds extension-less scripts by their `python3` shebang; plain `ruff check` or `pyright` see only `*.py`
+- not plain `ruff check` or `pyright`: they miss the extension-less scripts (`dev/check`'s header)
 - the self-tests: `rig/README.md`, Self-test
 - live — after rig changes (self-tests first), or to exercise the skill; spends API credit: agents ask first
   - cheapest models; short items that still need the tool — not answerable from memory
@@ -54,5 +54,5 @@ What an orchestrator reads — `SKILL.md`, `modes/`, `methods/`, `subagent-runne
   - an orchestrator adapts a recipe as it goes; a script it runs as given — scripts need more robustness, and tests
   - a script earns its upkeep once orchestrators would each reinvent the same analysis
   - no fixed answer: weigh each case
-- standalone: no project the skill has served, no past study's target or its domain
+- standalone, the code alike: no project the skill has served, no default target, no past study's target or its domain
   - audit: `rg -i` the repo for their identifiers — package names, git remotes; derive them each time, never list them here

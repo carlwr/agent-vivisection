@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
 """rig — run agents-under-test (AUTs) in throwaway containers.
 
-A session is one container plus one AUT conversation; each turn continues it.
-Tools under test are copied in, traced (CLIs by the shim, MCP servers by
-mcp-proxy), and can be revoked between turns. Files are copied in and out,
-never bind-mounted: no host path is visible inside, and session dirs work
-wherever the docker engine's shared folders end. The network: HTTPS to the
-runner's API hosts only, through an egress filter in a sidecar container.
-
-Requires: docker (any engine reachable via `docker`), Python 3.11+.
+A session is one container plus one AUT conversation, each turn continuing
+it; its tools are traced, and can be revoked between turns. Requirements,
+what the AUT sees, the network, the records: the rig's README.
 """
 import argparse
 import hashlib
@@ -542,7 +537,7 @@ def redact(td, secrets):
 
 
 def probe_aware(td):
-    """Transcript lines naming rig internals."""
+    """turn.json's probe_aware (TurnStats)."""
     count = 0
     for f in td.transcripts():
         for line in f.read_bytes().splitlines():
@@ -591,8 +586,7 @@ def build_variant(args):
 
 
 def revision():
-    """This checkout's `git describe --always --dirty`, a dirty tree's diff
-    hash appended; None outside a git checkout."""
+    """session.json's rig_revision (Session)."""
     def git(*args):
         try:
             p = subprocess.run(["git", "-C", RIG, *args], capture_output=True)
@@ -779,9 +773,6 @@ def stop(args):
 
 
 def exec_(args):
-    """A command in a throwaway container — the image and tools a session
-    would get, no agent, no network, nothing traced; its stdin, output and
-    exit status pass through."""
     if not args.extra:
         raise RigError("exec wants -- CMD [ARGS...]")
     copied = {name: tool for name, tool in tools_of(args).items()
@@ -866,8 +857,9 @@ def parser():
     add("--variant", metavar="NAME", help="an image built with build --variant")
     add("--file", action="append", default=[], metavar="REL=PATH",
         help="a host file or dir, copied to REL in the AUT's work dir, owned "
-             "by the AUT; REL `.`: the work dir itself; in order, a later "
-             "one overlaying an earlier")
+             "by the AUT and in the outputs like its own files (each turn's "
+             "work/, fs-diff.txt); REL `.`: the work dir itself; in order, a "
+             "later one overlaying an earlier")
 
     starting = options()
     add = starting.add_argument
@@ -875,8 +867,9 @@ def parser():
     add("--model", required=True, help="an id the runner accepts (its README)")
     add("--env", action="append", default=[], metavar="NAME[=VALUE]",
         help="NAME: a credential to forward beyond the runner's own, its "
-             "value redacted from outputs; NAME=VALUE: a plain setting, in "
-             "the container's env, recorded in session.json")
+             "value redacted from outputs (the rig's README); NAME=VALUE: a "
+             "plain setting, in the container's env, recorded in "
+             "session.json, never redacted")
     add("--label", action="append", default=[], metavar="KEY=VALUE",
         help="recorded in session.json, e.g. a matrix cell's factors; never "
              "reaches the container")
@@ -894,7 +887,7 @@ def parser():
     add("--prompt-file", type=Path, required=True, metavar="FILE")
     add("--max-invocations", type=int, default=0, metavar="N",
         help="calls per tool and turn, past it refused (default 0: no "
-             "cap); what counts as a call: README.md")
+             "cap); what counts as a call: the rig's README")
     add("--timeout", type=int, default=300, metavar="SECS",
         help="default %(default)s")
     add("--no-tools", action="store_true",
@@ -910,28 +903,29 @@ def parser():
     add("--apt", action="append", default=[], metavar="PKG",
         help="an extra package")
     add("--hide", action="append", default=[], metavar="GLOB",
-        help="commands moved off PATH, by basename glob")
+        help="commands moved off PATH, by basename glob (the rig's README)")
     add("--remove", action="append", default=[], metavar="GLOB",
         help="commands deleted, by basename glob: unlike --hide, not "
              "findable by an AUT that searches the filesystem")
     add("--shell", metavar="PATH",
-        help="the AUT's tool shell (default /bin/bash)")
+        help="the AUT's tool shell, its $SHELL (default /bin/bash)")
 
     command(start, "create a session", [session, tooling, starting])
     command(turn, "one AUT turn, continuing the session; -- ARGS reach the "
-                  "runner's CLI", [session, turning])
+                  "runner's CLI, this turn only", [session, turning])
     command(run, "start, turn, stop",
             [session, tooling, starting, turning])
     revoking = command(revoke, "remove a tool before the next turn",
                        [session])
     revoking.add_argument("tool")
     command(stop, "record fs-diff.txt; remove the container", [session])
-    command(exec_, "a command in a throwaway container with the tools, "
-                   "untraced (MCP servers via mcp-call); no agent, no "
-                   "network — e.g. to replay an AUT's answer; -- CMD",
+    command(exec_, "a command in a throwaway container with the image and "
+                   "tools a session would get, untraced (MCP servers via "
+                   "mcp-call); no agent, no network; stdin and exit status "
+                   "passed through — e.g. to replay an AUT's answer; -- CMD",
             [tooling])
     command(gc, "remove all session and exec containers, and session "
-                "networks")
+                "networks — e.g. left by crashed callers")
     return p
 
 

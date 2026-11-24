@@ -29,14 +29,13 @@ MCP servers: `--mcp-config` from the rig's map; their tools appear as `mcp__<ser
 
 - a `--tool` of such a name — a copied-in CLI, an image command traced in place, a refuse stub — is shadowed: its calls skip the wrapper, untraced, unbudgeted
 - an arm meant to lack such a command still has it
-- check: `type -a <CLI_NAME>` in the probe (`SKILL.md`, Sanity-check probes) — `which` misses functions
 - a study of such a command: another runner
 
 ## Pass-through (`-- ...`)
 
 - `--max-budget-usd N` — cost cap
   - checked per model call: overshoot possible
-  - the AUT is told its remaining budget: a framing input, keep it constant across compared runs
+  - the AUT is told its remaining budget: a framing input
   - too tight truncates the final answer (observed at $0.03, haiku, five-invocation exploration)
 - `--append-system-prompt <text>` — record the text used
 - `--effort LEVEL` — reasoning effort
@@ -54,7 +53,7 @@ MCP servers: `--mcp-config` from the rig's map; their tools appear as `mcp__<ser
 
 Cache reads grow with model calls: each re-reads the prefix — tool schemas, conversation so far. Report them separately when comparing runs of different length.
 
-- cost: reported as the session's running total — on a resumed turn the adapter subtracts the previous turn's (kept in the state dir)
+- cost: reported as the session's running total, made per turn by the adapter
 - token counts: per turn, as reported
 - `model_calls`: the result event's `num_turns` — the CLI's own count of its agent-loop turns
 

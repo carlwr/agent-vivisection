@@ -1,6 +1,6 @@
 # rig
 
-Runs agents-under-test (AUTs) in throwaway containers. A session is one container plus one agent conversation; tools under test — CLIs, stdio MCP servers — are copied in and every invocation is traced.
+Runs agents-under-test (AUTs) in throwaway containers. A session is one container plus one agent conversation, each turn continuing it; tools under test — CLIs, stdio MCP servers — are copied in and every invocation is traced.
 
 Knows sessions, turns, tools, runners. Knows nothing of what a session is for.
 
@@ -44,53 +44,43 @@ rig exec --tool mycli=/path/to/linux/mycli -- mycli list --all
 rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"id": "x"}'
 ```
 
-- each turn continues the session's conversation
 - `--max-invocations N`: per tool and turn, each tool its own N; a call past it fails visibly to the AUT, traced with `refused: true`, not counted
   - a CLI: every process started through its PATH entry — the shim counts each start, whoever starts it: one AUT command looping over files (`xargs -n1`, `find -exec … \;`, a shell loop) can spend all N
   - an MCP server: its `tools/call` requests, all its tools together — other methods pass uncounted
   - a call by the real binary's path: neither counted nor traced
 - `--system-prompt`: what each runner still adds — its README
-- `-- ARGS` after turn options reach the runner's CLI, for that turn only (per-runner docs)
-- `--env NAME`: a credential — read per turn (prefix each call, or export within one shell block), its value redacted from copied-out files
-- the runner's own credentials: its README
-  - alternatives (an API key or a subscription login): the first set at the first turn, for the whole session — `session.json` `.credentials`
-- `--env NAME=VALUE`: a plain setting — in the container's env, recorded in `session.json`, never redacted
-- `--label KEY=VALUE`: the caller's, e.g. a matrix cell's factors — in `session.json`, never in the container
-- `--file REL=PATH`: seeds the AUT's work dir, AUT-owned — in each turn's `work/` copy and in `fs-diff.txt`, like the AUT's own files
-- `rig exec`: a throwaway container — no network, no trace, stdin and exit status passed through
-  - `mcp-call`: its MCP client (`lib/mcp-call`)
-- `rig gc` removes containers and networks left by crashed callers
+- credentials — the runner's own (its README), and `--env NAME`'s:
+  - read from the caller's env at each `rig turn`, not at start
+  - values redacted from copied-out files; `turn.json` `.redacted` lists the files
+  - a runner's alternatives (an API key or a subscription login): the first set at the first turn, for the whole session — `session.json` `.credentials`
+- `rig exec`'s MCP client: `lib/mcp-call`
 
 ## Session dir
 
 - layout and records — `session.json`, `turn-N/`, `turn.json`: `lib/session.py`
 - trace records: `lib/trace.schema.json`, `lib/mcp-trace.schema.json`
-- `session.json` `.tools`: each tool's source; a copied-in one's sha256 — which build ran
-
-`probe_aware`: transcript lines naming rig internals — the AUT looked behind its tools (read a wrapper, the shim, rig files). A heuristic: `ls /opt` alone goes unflagged.
 
 ## What the AUT sees
 
-- the image, its prompt, its tools on PATH, its work dir's seeds — nothing else from the host: no bind mounts; files are copied in and out
+- the image, its prompt, its tools on PATH, its work dir's seeds — nothing else from the host: no bind mounts; files are copied in and out, so session dirs work wherever the engine's shared folders end
 - a fresh `HOME` per session: no config, memory or history crosses sessions
 - the network — HTTPS to its runner's API hosts only: Network, below
-- the trace mechanics, if it looks: a tool's PATH entry is a wrapper naming the shim and the real binary; running that binary directly bypasses the trace (check transcripts)
+- the trace mechanics, if it looks: a tool's PATH entry is a wrapper naming the shim and the real binary; running that binary directly bypasses the trace (check transcripts); its looking flagged: `turn.json` `.probe_aware`
   - an image command traced in place keeps its own path: called by it, the wrapper is bypassed
-  - shell functions or aliases its agent CLI defines come before PATH: one under a tool's name bypasses the wrapper (seen: claude — its README)
+  - shell functions or aliases its agent CLI defines come before PATH: one under a tool's name bypasses the wrapper — `type -a` shows it, `which` misses it (seen: claude — its README)
 - MCP servers through its agent CLI only — launched via `lib/mcp-proxy`, binaries off PATH
-- its runner's credentials — the agent CLI runs as the AUT's user
-  - the rig redacts their values from copied-out files; `turn.json` lists hits
+- its runner's credentials — the agent CLI runs as the AUT's user (redaction: Usage, above)
 
 ## Network
 
 - the AUT's container: on an internal network, no route out
 - its proxy env: a sidecar running `lib/egress`, itself on the default network
-- allowed: HTTPS to the runner's API hosts (its adapter's `--info`) and `rig start --allow-host`'s; `*`: any, still logged
+- allowed: HTTPS to the runner's API hosts (its adapter's `--info`) and `rig start --allow-host`'s
 - refused: other hosts (403), plain HTTP, names outside the session network (no DNS)
 - per turn: `egress.jsonl` — every request; `turn.json` `egress_denied` — refusals, by `host:port`
 - a refusal: the AUT reaching out (a download, a docs fetch), or its agent CLI's background traffic — seen hosts: runner READMEs
 - not closed: the allowed API hosts — an AUT holding its runner's credential can call the model API itself
-- `--open-network`: the engine's network, unlogged — e.g. a target whose traffic ignores proxy env
+- `--open-network`: e.g. for a target whose traffic ignores proxy env
 - a network per session: the engine's address pools cap how many exist at once — `rig gc` frees leaked ones
 
 ## Runners
@@ -98,12 +88,12 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 `runners/<name>/adapter`, run inside the container.
 
 - the contract — arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`
-- per-runner auth, models and caveats: `runners/<name>/README.md`
+- per-runner auth, models, pass-through `-- ARGS` and caveats: `runners/<name>/README.md`
 - adding a runner: that dir, the CLI install in `image/Dockerfile`, fixtures for `test/adapters`
 
 ## usage.json
 
-- fields: `Usage` in `lib/runner.py`; `null`: not reported by that runner
+- fields: `Usage` in `lib/runner.py`
 - uncached-input cost proxy: `input_tokens + cache_write_tokens`
 
 Runner overhead, re-sent by every model call — the floor of a run's input:
@@ -114,30 +104,30 @@ Runner overhead, re-sent by every model call — the floor of a run's input:
 
 ## Variants
 
-What the AUT finds besides its tools — a thin layer on the base image, which carries only the agent CLIs and the rig's runtime:
+What the AUT finds besides its tools — a thin layer on the base image, which carries only the agent CLIs and the rig's runtime; options: `rig build --help`:
 
 ```sh
-rig build --variant man --man                               # man-db + man pages for every package
-rig build --variant zsh --apt zsh --shell /usr/bin/zsh      # the AUT's tool shell ($SHELL)
-rig build --variant nopy --hide 'python3*'                  # basename globs, moved off PATH
-rig build --variant nojq --man --apt jq --remove jq         # basename globs, deleted; man pages stay
+rig build --variant man --man
+rig build --variant zsh --apt zsh --shell /usr/bin/zsh
+rig build --variant nopy --hide 'python3*'
+rig build --variant nojq --man --apt jq --remove jq
 rig start "$s" --variant zsh ...
 ```
 
 - `session.json` `.variant` records the spec
 - hidden commands sit in a rig dir: an AUT that searches the filesystem still finds them (seen: an AUT running a hidden interpreter from there)
-- removed: deleted, dangling symlinks too; the build fails if a binary of that name remains elsewhere
+- removed: deleted, dangling symlinks too, man pages kept; the build fails if a binary of that name remains elsewhere
 - the rig's python3 survives `--hide`
 - `rig build --refresh` leaves variants stale; `rig start` refuses them, naming the rebuild command
 
 ## Image
 
 - `image/Dockerfile`; agent CLI versions are build args, default latest
-- `session.json` records the image id, CLI version and `rig_revision` (the checkout's `git describe`) — pin those when comparing runs
+- `session.json` `.image_id`, `.runner_version`, `.rig_revision`: pin those when comparing runs
 
 ## Self-test
 
-Run after changing the rig — seconds, no model or credentials:
+Run after changing the rig — no model or credentials; what each covers and needs: its header.
 
-- `test/run`: the rig end to end in real containers — a scripted runner; every trace record checked against its schema
-- `test/adapters`: no docker — runner adapters against recorded turns (`test/fixtures/`) and a scripted API
+- `test/run`: the rig end to end, in real containers
+- `test/adapters`: the runner adapters, no docker

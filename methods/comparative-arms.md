@@ -44,7 +44,7 @@ For synthesis items (write a one-liner), testing by execution is part of the ite
 
 Strong-prior models solve most curated items from memory; an arm-1 pass rate of 90–100% leaves no correctness signal.
 
-Calibrate in the pilot: 10–15 candidate items across difficulty, 1–2 reps each on arm-1, one workhorse model, low reasoning effort. Items where arm-1 always passes are ceiling-hit. If most are:
+Calibrate in the pilot, arm-1 first: 10–15 candidate items across difficulty, 1–2 reps each on arm-1, one workhorse model, low reasoning effort. Items where arm-1 always passes are ceiling-hit. If most are:
 
 1. **harder items** — by shape, composition or a plausible wrong prior (`SKILL.md` §"Design"); obscure ones risk artificiality
 2. **use weaker models** — smaller / older / non-coding-focused models have weaker priors
@@ -57,7 +57,7 @@ Option 3 is the practical default: run the full matrix, report bucket-K with a c
 
 Per-turn cost outcomes (`scripts/summarize`):
 
-- tokens: `cache_miss` (`input_tokens + cache_write_tokens`) — cache hits are near-free across providers; total prompt tokens overstate real cost when the runner's per-call overhead is heavy and reused
+- tokens: `cache_miss`, the uncached input (the rig's README) — cache hits are near-free across providers; total prompt tokens overstate real cost when the runner's per-call overhead is heavy and reused
 - dollars: `priced_usd` (`--prices`) — one price basis across runners
 - time: `wall_s`
 
@@ -67,7 +67,7 @@ Subtract the same-model knowledge baseline before comparing arms — shown for `
 - `Δ_alt    = arm-alt    cache_miss − arm-1 cache_miss`
 - ratio = `Δ_alt / Δ_target` — the headline; several alternatives: one per alternative
 
-Why subtract: every model call re-sends the runner's overhead — system prompt, tool schemas, injected context (`rig/README.md`) — and little of it varies per arm; unsubtracted, it dominates and the inter-arm difference looks small. A replaced system prompt and a leaner tool set shrink it: cheaper statistics runs, at a framing change all arms share.
+Why subtract: every model call re-sends the runner's overhead (the rig's README), little of it varying per arm; unsubtracted, it dominates and the inter-arm difference looks small. A replaced system prompt and a leaner tool set shrink it: cheaper statistics runs, at a framing change all arms share.
 
 Provider prompt caches outlive a session: a same-prompt run within the cache's TTL reads cheaper, so the baseline moves between replicates (seen: one arm's `cache_miss` 522 → 4). Interleave arms within a batch, or space replicates past the TTL.
 
@@ -103,13 +103,12 @@ Under a knowledge ceiling most cells are K; bucket-B carries "tool helped equall
 
 An eval of which loadout gets the item done ranks completion first, whatever a mode's own reading; one of which does it cheapest or fastest compares cost at equal completion (bucket B):
 
-- grade by execution: the answer in a delimited block, run against per-item tests in a no-network container holding the domain's interpreter, never on the host (`SKILL.md` §"Orchestrator script hygiene"); compare outputs, not answer strings
+- grade by execution: the answer in a delimited block, run against per-item tests in a container holding the domain's interpreter (`SKILL.md` §"Orchestrator script hygiene"); compare outputs, not answer strings
 - several tests per item: a hard-coded answer fails the second
-- select items by the pooled knowledge-arm rate, before any tool arm runs them
-  - its wrong answers: one recurring answer marks a misconception, scattered answers ignorance — report which; a tool may fix the two unequally
+- arm-1's wrong answers: one recurring answer marks a misconception, scattered answers ignorance — report which; a tool may fix the two unequally
 - an environment arm with no prompt hint (resource installed, never mentioned) separates "available" from "used": at a low use_rate it measures the knowledge arm
 - a hit cap, a round cap, a missing final: failures of the arm, reported apart
-- an arm without the interpreter: `--remove` it, not `--hide` — seen: a hidden copy run; attempts to fetch it (package mirrors, source hosts) are refused, counted in `egress_denied`
+- an arm without the interpreter: `--remove` it (The arms, above); attempts to fetch it (package mirrors, source hosts) are refused, counted in `egress_denied`
 - paired comparisons on (AUT config, item, replicate): `scripts/tabulate --pair`
 
 ## Round-budget exhaustion as a failure mode
@@ -124,11 +123,10 @@ A verbose reference is operationally harder to use within a budget than a precis
 
 ## Matrix sequencing
 
-Batches and calibration: `SKILL.md` §"Design". Arm-specific:
+Batches and calibration: `SKILL.md` §"Design". Picking items, in calibration sessions:
 
-- pilot arm-1 first — its pass rate is the ceiling check
-- keep items whose tool-arm rates, pooled, land mid-range — not those where the arms happened to differ
-- ceiling-hit on every item: pivot to cost on the full matrix
+1. arm-1 first — drop the ceiling-hit (The knowledge-ceiling problem, above)
+2. then the tool arms — keep items whose rates, pooled across them, land mid-range
 
 ## Grader hygiene
 

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""rig runner adapter: OpenAI Codex CLI. Auth: an API key, else a ChatGPT
-login — its auth.json's contents."""
+"""rig runner adapter: OpenAI Codex CLI — auth, tools, outputs: its README."""
 import base64
 import json
 import os
@@ -14,13 +13,10 @@ import runner
 from runner import Usage, last, select, total
 
 KEY, LOGIN = "OPENAI_API_KEY", "CODEX_AUTH_JSON"
-# the API; ChatGPT's backend: the model list (with an API key too: without
-# it codex retries for seconds), and a ChatGPT login's turns
+# the API's, and ChatGPT's — why: README
 HOSTS = ["api.openai.com", "chatgpt.com", "ab.chatgpt.com", "auth.openai.com"]
 ENDS = ("turn.completed", "turn.failed", "error")  # a turn's last event
-# Codex refreshes a login older than about 8 days, rotating its tokens: in
-# a container, unseen by the copy it came from — and by the copies other
-# sessions run on. A login this old is refused instead.
+# a login this old is refused: codex would refresh it (README)
 STALE_S = 7 * 86400
 
 
@@ -45,8 +41,7 @@ def login(turn):
 
 
 def check_fresh(doc, timeout):
-    """Refuse a login codex would refresh: one refreshed over STALE_S ago,
-    or whose access token expires within the turn."""
+    """Refuse a login codex would refresh — README."""
     when = re.sub(r"(\.\d{6})\d+", r"\1", doc.get("last_refresh") or "")
     try:
         age = time.time() - datetime.fromisoformat(when).timestamp()
@@ -84,8 +79,7 @@ def command(turn):
     if turn.cont:
         cmd += ["resume", thread(turn).read_text()]
     # The container is the sandbox: codex's own (bubblewrap) needs
-    # privileges containers lack. Web search off: a built-in tool that
-    # revoke cannot reach (pass-through `-c web_search="live"` restores it).
+    # privileges containers lack. Web search off: README.
     cmd += ["--model", turn.model, "--json", "--skip-git-repo-check",
             "--dangerously-bypass-approvals-and-sandbox",
             *config("web_search", "disabled"),
@@ -105,8 +99,8 @@ COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
 
 def this_turn(done, turn):
     """This turn's usage: `turn.completed` reports the thread's running
-    totals, so a resumed turn's carries every earlier turn's — the previous
-    turn's totals, kept in the state dir, are subtracted."""
+    totals (README) — the previous turn's, kept in the state dir,
+    are subtracted."""
     kept = turn.state / "codex-usage.json"
     now = {k: total(done, k) for k in COUNTS}
     before = (json.loads(kept.read_text())

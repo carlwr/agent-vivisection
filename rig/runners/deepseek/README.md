@@ -4,9 +4,10 @@ Deepseek chat-completions API, direct; agent loop in the adapter. API-key auth: 
 
 Use when:
 
-- token accuracy matters (e.g. token-efficiency between conditions)
-- reasoning traces matter
+- token accuracy matters (e.g. token-efficiency between conditions): the API's own cache hit/miss split
+- reasoning traces matter: `reasoning_content` on every model call
 - a cheap workhorse is wanted: well below Haiku per token; generous rate limits
+- no baked-in framing is wanted (Caveats)
 
 ## Models
 
@@ -34,7 +35,7 @@ The adapter's knobs; defaults in the adapter:
   - the levels: the listing's `supported_levels`; the API takes more names (an unknown one's refusal, in `stderr.txt`, lists them) — `none`: reasoning off (seen); another unlisted one's effect unseen: compare at listed levels
   - `none` / `low` suffice for tool-exploration turns; the top levels can stall for minutes
   - flash at `low` can still reason long on hard items (seen: ~35k tokens, 3 min); `none` bounds cost and wall time
-- `--max-rounds` — model-call cap; hitting it: `usage.json` `.stop == "round_cap"`
+- `--max-rounds` — model-call cap; hitting it: `usage.json` `.stop == "round_cap"` — else `answer`, `wrap_up` (below), `deadline` (the turn's timeout) or `api_error`
   - flash at `none` often keeps calling tools until the cap, with no answer (seen: over half the turns of multi-step tasks); a system prompt urging it to stop did not help
 - `--wrap-up` — at the cap, one more call with tools off, asking for the answer: `.stop == "wrap_up"`; that call counts in `model_calls`
 - `--timeout-per-call` — raise for pro at high effort

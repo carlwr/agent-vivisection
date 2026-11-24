@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Egress filter: an HTTP proxy that tunnels HTTPS (CONNECT) to allowed
-hosts only, and logs every request as JSONL — {t, host, port, allowed}.
+hosts only, and logs every request as a JSONL record (egress.jsonl's:
+TurnDir in session.py).
 
-The rig runs it in a sidecar container, the session's only route out: the
-AUT's container sits on an internal network, its proxy env pointing here.
-Plain-HTTP requests are refused whatever the host: the agent CLIs' APIs are
-HTTPS, and a refusal is clearer than a half-supported forward.
+How the rig runs it: the rig's README. Plain-HTTP requests are
+refused whatever the host: the agent CLIs' APIs are HTTPS, and a refusal is
+clearer than a half-supported forward.
 
 Usage: egress --port N --log FILE [--allow HOST]...
-  HOST: exact; `.example.com`: that domain and its subdomains; `*`: any
+  HOST: as for `rig start --allow-host`
 """
 import argparse
 import json

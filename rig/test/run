@@ -3,7 +3,7 @@
 shim, mcp-proxy, budgets under concurrency, revoke, --no-tools, timeout,
 redaction, credential alternatives, the egress filter, work-dir seeds and
 copy-out in real containers, and checks every trace record against its
-schema. Needs docker and the base image.
+schema. Needs docker and the base image; seconds.
 
 Usage: run [--keep DIR]   (keeps the session dirs, e.g. for a look)
 """

@@ -59,8 +59,8 @@ Reasoning effort: pass-through `-c model_reasoning_effort=LEVEL`; the stream doe
 - parallel tool calls: trace order interleaves
 - stderr carries informational notices; ignore for structured signal
 - `usage.json`: `model_calls` and `cost_usd` not reported; `stop` is the last turn event's type
-- no spend cap: codex has no turn or cost limit — `rig turn --timeout` bounds spend
-- usage: reported as the thread's running totals — on a resumed turn the adapter subtracts the previous turn's (kept in the state dir)
+- no spend cap: codex has no turn or cost limit
+- usage: reported as the thread's running totals, made per turn by the adapter
 
 ## Network
 

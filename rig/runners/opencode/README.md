@@ -14,7 +14,7 @@ opencode CLI (`opencode run`). Credentials follow the model's provider — name 
 docker run --rm -e DEEPSEEK_API_KEY aut-rig opencode models deepseek
 ```
 
-- the catalog's ids (models.dev), not what the key can call — seen: an id the provider's API refuses; the reachability probe settles it
+- the catalog's ids (models.dev), not the key's — seen: one the provider's API refuses; a trivial turn settles it
 - `--verbose`: each id's release date and list prices
 - `--refresh`: else the snapshot opencode shipped with — newer ids missing (seen); runs fetch the catalog themselves
 - ids may differ from the provider's canonical naming and shift across versions
@@ -45,5 +45,5 @@ Flags besides the adapter's `--tools` reach `opencode run`, e.g. `--variant LEVE
 
 - unknown flags parse silently: a renamed pass-through flag keeps "working" without effect — check `opencode run --help`
 - a bad model id: one error event, exit 0, no agent turns — check `final.txt` / `usage.json`
-- no spend cap — `rig turn --timeout` bounds spend; agent `steps` is soft, so unused: past it a prompt asks for an answer, tools stay on (seen: deepseek flash at `steps` 2 called it an injection, made 7 model calls)
+- no spend cap; agent `steps` is soft, so unused: past it a prompt asks for an answer, tools stay on (seen: deepseek flash at `steps` 2 called it an injection, made 7 model calls)
 - `final.txt`: the last text event; `usage.json` sums step events, its `model_calls` counts them

@@ -1,12 +1,12 @@
 # Runner: claude-subagent
 
-Orchestrator's Agent tool. Cheap, fast, in-process; useful for skill iteration but **leaky** — subagent inherits orchestrator project context. Runs on the host, not in the rig: the target is the host build, and the AUT's commands run on the host too — trusted targets only.
+Orchestrator's Agent tool. Cheap, fast, in-process; useful for skill iteration but **leaky** (Isolation, below). Runs on the host, not in the rig: the target is the host build, and the AUT's commands run on the host too — trusted targets only.
 
 ## When to use
 
 - skill development; smoke tests
 - baseline runs interpreted with leakage awareness
-- **not for evaluation** — subagent always inherits parent context (memory, project files, MCP); use rig runners for any eval the user cares about
+- **not for evaluation** — leaky (Isolation); use rig runners for any eval the user cares about
 - CLI arms only: the Agent tool takes no MCP config — the subagent has the parent's servers
 
 ## Setup
@@ -55,7 +55,7 @@ Revoke is **soft** — the subagent keeps Bash, and the real-binary path is in i
 
 ## Isolation
 
-None worth claiming: inherits parent context, tools, MCP, working tree — maintainer docs, skill files, `AGENTS.md` included. Treat as **leak baseline**; the leakage probe registering project files is expected here, not a failure.
+None worth claiming: the subagent always inherits the orchestrator's context — memory, tools, MCP, working tree; project files, maintainer docs, skill files, `AGENTS.md` included. Treat as **leak baseline**; the leakage probe registering project files is expected here, not a failure.
 
 ## Model, system prompt
 

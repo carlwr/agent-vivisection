@@ -22,7 +22,7 @@ Agents-under-test (AUTs) use tools — CLIs, stdio MCP servers — in isolated s
 > - Tool- and purpose-agnostic: a CLI or an MCP server; a UX study or a comparison, on any outcome.
 > - Tools, domain, purpose, and outcomes are study inputs.
 > - A tool's docs, examples, and surface (flags, subcommands, MCP tool schemas) are AUT observations.
-> - Skill text, rig docs, and shim code describe study mechanics; do not name a default target or project.
+> - Skill text, rig docs, and shim code describe study mechanics — standalone: `DEVELOPMENT.md`.
 > - `rig/` runs AUTs and knows sessions, turns, tools — never modes, methods or domains; the skill composes them from its primitives.
 > - A mode's or method's specifics live in its own file (`modes/`, `methods/`); all other text names none — an orchestrator reads only the selected ones.
 
@@ -89,7 +89,7 @@ Agents-under-test (AUTs) use tools — CLIs, stdio MCP servers — in isolated s
    - a prebuilt one has no general check against the source — rebuilding is the check; short of that, a revision its version output names, or the user's word — the report says which
    - your own runs of it — exploring, grading: `rig exec`, the Linux it was built for
    - provenance: the source's revision; the binary's sha256 — `session.json` `.tools`, summaries `tool_sha256`
-2. image: `rig/rig build` — `rig start` says when it is missing; `--refresh` for newer agent CLIs — variants then need a rebuild (`rig start` names it)
+2. image: `rig/rig build`, `--refresh` for newer agent CLIs — `rig start` names a build missing or stale
 3. per run, one rig session in its own dir under a session root (e.g. `$TMPDIR/vivi-<id>/`), labelled with its levels (`rig start --label`) — commands: `rig/README.md`
 4. sanity probes; abort on fail
 5. eval the selected mode(s) — in batches, a pilot first (Design)
@@ -215,9 +215,9 @@ Cheap: one rig run per runner — and per tool arm — with the eval's runner fl
 
 - **reachability + model** *(required)*
   - trivial prompt; it answers, no faults — a listed id can still be refused, or run degraded (runner docs)
-  - `usage.json` `.model` is the configured model — a check only where the runner reports the served id; else it echoes the request
+  - `usage.json` `.model` is the configured model — a check only where the runner reports the served id (runner docs)
 - **tool reachable** *(required)*
-  - CLI: AUT runs `type -a <CLI_NAME>` and reports; PASS iff its first hit is the PATH entry — a shell function or alias its agent CLI defines under that name shadows the wrapper, untraced (runner docs); `which` misses both
+  - CLI: AUT runs `type -a <CLI_NAME>` and reports; PASS iff its first hit is the PATH entry, not a shell function or alias shadowing it (the rig's README)
   - MCP: a question only the server can answer; PASS iff `.mcp_calls > 0` — a handshake can succeed while the model has no callable tools, or answers from priors
 - **leakage** *(optional)*
   - mechanical first: `fs-diff.txt`, plus the runner's config event where it emits one (runner docs)
@@ -245,7 +245,7 @@ Per turn: `trace.jsonl` (CLI) and `mcp-trace.jsonl` (MCP). Their contract, for a
 - bodies (`stdin`/`stdout`/`stderr`) and `parent_cmd` are untruncated — bound what reaches context
 - `jq -r` un-escapes: raw control bytes / ANSI reach the consumer — strip before a terminal or grep (`tr -d '\000-\010\013-\037'`)
 
-`scripts/summarize SESSION...`: one JSONL record per turn (`--sessions`: per session) — session, labels, turn and usage data, faults, plus trace-derived signals per CLI, post-help invocations and output volume included (fields: its header). Aggregate across turns from there; check `faults` before counting a turn.
+`scripts/summarize SESSION...`: one JSONL record per turn (`--sessions`: per session) — identity, usage, faults, trace-derived signals; fields: its header. Aggregate across turns from there; check `faults` before counting a turn.
 
 `scripts/commands SESSION...`: every shell command the AUT ran, from its transcripts — traced or not; `--grep REGEX` finds an AUT reaching for what its environment lacks (a removed command, a download). Refused network requests: `egress_denied`.
 
@@ -260,8 +260,8 @@ jq -r --arg cli "$cli" 'select((.refused | not) and .argv[0] == $cli)
 # errors, stderr bounded
 jq -c 'select(.exit != 0) | {argv, stderr: .stderr[:200]}' < "$trace"
 
-# the AUT's shell lines: the tail — agent harnesses prepend long setup preludes;
-# a lone or last command the shell execs in place (bash 5.2 does): the harness's line instead — the AUT's: `scripts/commands`
+# the AUT's shell lines, by their tail — what parent_cmd holds, and when it is
+# the harness's line instead: the trace schema; every command the AUT ran: `scripts/commands`
 jq -r '.parent_cmd[-300:]' < "$trace"
 
 # MCP tool calls, refused ones marked
@@ -317,8 +317,8 @@ Tables, in every report (recipes: Trace and analysis):
 - **sessions per cell** — AUT configs × the other factors' levels, with totals; faulted sessions counted apart, by fault
 - **cost per AUT config** — $ per session (or per 1,000), per arm or mode; sessions per $1; median input tokens, total and uncached; median wall time; spend in total
   - shows which configs are cheap for statistics — input to the next study's replicates
-  - prices: list, as of the study — Models and prices; `--prices` format: the `scripts/summarize` docstring; a free-tier key costs $0 but caps requests
-  - `usage.json` is normalized across rig runners; subagent runners may not expose usage
+  - prices: list, as of the study — Models and prices; `--prices` format: the `scripts/summarize` docstring; a free-tier key costs $0 (Credentials)
+  - `usage.json`: its fields, and which compare across rig runners — `Usage` in `rig/lib/runner.py`; subagent runners may not expose usage
 
 Numbers:
 
@@ -386,7 +386,7 @@ python3 -c 'import os; print(*sorted(k for k in os.environ if "KEY" in k or "TOK
   - what else changes: the runner's README
 - a key's tier: free tiers cap requests per day, per model, and a session spends tens of model calls — check before scaling a matrix; a capped key fails turns with zero model calls
   - a success on a model with a free tier shows nothing; a one-token call to a model without one (the provider's pricing page says which) does: a free key refused — e.g. Gemini: 429 naming `free_tier` quota metrics — a paid key answered
-  - a 404 speaks to the id, not the tier — listings keep retired ids
+  - a 404 speaks to the id, not the tier — retired ids: Models and prices
   - inconclusive: ask the user
 - none found: ask the user — keys may sit in a file they name; source it within each shell block that uses them, never `cat`/`grep` it
 
@@ -411,7 +411,7 @@ Pick from the catalog or the provider's listing; the reachability probe confirms
 curl -sS https://models.dev/api.json | jq -r --arg p "$provider" '.[$p].models[]
   | select(.tool_call) | [.release_date, .id, .cost.input, .cost.output] | @tsv' | sort -r | head -20
 
-# prices.json for summarize --prices: args KEY=PROVIDER/ID, KEY the model as rig start got it;
+# prices.json for summarize --prices: args KEY=PROVIDER/ID, KEY as summarize looks models up (its docstring);
 # a missing cache price: billed as input; one rate per model — context tiers (cost.tiers), time-of-day rates not applied;
 # an unknown id: null, refused by summarize
 curl -sS https://models.dev/api.json | jq --args '. as $cat | [$ARGS.positional[]

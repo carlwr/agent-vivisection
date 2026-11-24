@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""rig runner adapter: Claude Code CLI. Auth: an API key, else a
-subscription's long-lived token (`claude setup-token`)."""
+"""rig runner adapter: Claude Code CLI — auth, tools, outputs: its README."""
 import json
 import os
 import uuid
@@ -15,9 +14,8 @@ HOSTS = ["api.anthropic.com"]
 
 def command(turn):
     # --bare: no OAuth, hooks, CLAUDE.md discovery, auto-memory — on top of
-    # the container, whose disk holds nothing for them anyway. Bare mode
-    # never reads a subscription token: a token turn runs without it, the
-    # full default prompt and all — auto-memory still off.
+    # the container, whose disk holds nothing for them anyway. A token turn
+    # runs without it (README), auto-memory off by env.
     # --setting-sources and --strict-mcp-config: same, belt and braces.
     # --disable-slash-commands keeps bundled skills out of the AUT's prompt.
     if os.environ.get(KEY):
@@ -47,9 +45,9 @@ def command(turn):
 
 
 def turn_cost(cost, turn):
-    """This turn's cost: `total_cost_usd` is the session's running total, so
-    a resumed turn's carries every earlier turn's — the previous total, kept
-    in the state dir, is subtracted. (Its token counts are per turn.)"""
+    """This turn's cost: `total_cost_usd` is the session's running total
+    (README) — the previous total, kept in the state dir, is
+    subtracted."""
     if cost is None:
         return None
     kept = turn.state / "claude-cost"

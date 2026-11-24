@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
 """rig runner adapter: Deepseek chat-completions API direct, its own agent
-loop (stdlib only).
+loop (stdlib only) — why, its tools, knobs and stop values: its README.
 
-Why not via an agent CLI: no baked-in system prompt, `reasoning_content` on
-every turn, and the API's own cache hit/miss token split.
-
-Tools: one `bash`, run under $SHELL (as agent CLIs do), so tools under test
-resolve on PATH; each MCP server tool as a function `<server>__<tool>`.
-Transcript: transcript.json, one entry per model call. usage.json stop:
-answer | wrap_up | round_cap | deadline | api_error.
+`bash` runs under $SHELL (as agent CLIs do), so tools under test resolve on
+PATH. Transcript: transcript.json, one entry per model call.
 """
 import argparse
 import json
@@ -53,12 +48,11 @@ def options(extra):
     """Pass-through options: the adapter's knobs."""
     p = argparse.ArgumentParser(prog="deepseek adapter")
     p.add_argument("--reasoning-effort", metavar="LEVEL",
-                   help="sent as is — the API checks it; omitted: the "
-                   "model's default (may reason); none: off")
+                   help="sent as is (README)")
     p.add_argument("--max-rounds", type=int, default=20)
     p.add_argument("--wrap-up", action="store_true",
-                   help="at the round cap, one more call, tools off, asking "
-                   "for the final answer: stop wrap_up")
+                   help="at the round cap, one more call, tools off "
+                   "(README)")
     p.add_argument("--timeout-per-call", type=int, default=180)
     p.add_argument("--retries", type=int, default=2,
                    help="on transient HTTP errors")
