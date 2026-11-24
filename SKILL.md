@@ -159,7 +159,9 @@ _Reading runs_:
 
 ## Budget
 
-Cap invocations per tool and turn: `rig turn --max-invocations <N>`; an MCP server's calls count together. Past N, calls are refused — visibly to the AUT, traced as `refused`.
+Cap invocations per tool and turn: `rig turn --max-invocations <N>` — what counts as one, and what a refusal does: `rig/README.md`.
+
+- the same work may spend N at different rates per arm — compare refusals per arm (`turn.json` `.refused`) before reading cost or completion
 
 Pair with a spend cap where the runner has one (runner docs), generous enough for the final-answer turn — too-tight caps truncate output before the AUT delivers answers.
 

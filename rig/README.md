@@ -45,7 +45,10 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 ```
 
 - each turn continues the session's conversation
-- a call past `--max-invocations` fails visibly to the AUT, traced with `refused: true`
+- `--max-invocations N`: per tool and turn, each tool its own N; a call past it fails visibly to the AUT, traced with `refused: true`, not counted
+  - a CLI: every process started through its PATH entry — the shim counts each start, whoever starts it: one AUT command looping over files (`xargs -n1`, `find -exec … \;`, a shell loop) can spend all N
+  - an MCP server: its `tools/call` requests, all its tools together — other methods pass uncounted
+  - a call by the real binary's path: neither counted nor traced
 - `--system-prompt`: what each runner still adds — its README
 - `-- ARGS` after turn options reach the runner's CLI, for that turn only (per-runner docs)
 - `--env NAME`: a credential — read per turn (prefix each call, or export within one shell block), its value redacted from copied-out files

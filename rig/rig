@@ -894,8 +894,8 @@ def parser():
     add = turning.add_argument
     add("--prompt-file", type=Path, required=True, metavar="FILE")
     add("--max-invocations", type=int, default=0, metavar="N",
-        help="per tool and turn, an MCP server's calls together; past it, "
-             "calls are refused (default 0: no cap)")
+        help="calls per tool and turn, past it refused (default 0: no "
+             "cap); what counts as a call: README.md")
     add("--timeout", type=int, default=300, metavar="SECS",
         help="default 300")
     add("--no-tools", action="store_true",
