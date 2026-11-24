@@ -13,12 +13,13 @@ import sys
 import traceback
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
 
 from session import TurnDir, write_json
 
-WORK = Path.home() / "work"  # the AUT's work dir
+# the AUT's work dir, in the container — image/Dockerfile makes it
+WORK = PurePosixPath("/home/user/work")
 TIMED_OUT = 124  # exit code, as timeout(1)'s
 T = TypeVar("T")
 D = TypeVar("D")
@@ -86,7 +87,7 @@ def receive(env: list[str | list[str]], version: list[str] | str,
     p.add_argument("--info", action="store_true")
     for opt in ("--model", "--prompt-file", "--out-dir", "--mcp"):
         p.add_argument(opt)
-    p.add_argument("--timeout", type=int, default=300)
+    p.add_argument("--timeout", type=int)
     p.add_argument("--continue", dest="cont", action="store_true")
     p.add_argument("--no-tools", action="store_true")
     p.add_argument("--system-prompt", type=Path)
@@ -98,8 +99,10 @@ def receive(env: list[str | list[str]], version: list[str] | str,
         print(json.dumps({"version": version_of(version), "env": env,
                           "hosts": list(reach)}))
         sys.exit(0)
-    if not (args.model and args.prompt_file and args.out_dir and args.mcp):
-        die("--model, --prompt-file, --out-dir and --mcp are required")
+    if not (args.model and args.prompt_file and args.out_dir and args.mcp) \
+            or args.timeout is None:
+        die("--model, --prompt-file, --out-dir, --mcp and --timeout are "
+            "required")
     out = TurnDir(Path(args.out_dir))
     state = out.path.parent / ".state"
     out.path.mkdir(parents=True, exist_ok=True)

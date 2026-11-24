@@ -28,7 +28,7 @@ def parse(line):
 
 
 def refusal(request, cap):
-    note = f"invocation budget exhausted ({cap}/{cap}); refusing"
+    note = tracelog.exhausted(cap)
     return {"jsonrpc": "2.0", "id": request.get("id"),
             "result": {"content": [{"type": "text", "text": note}],
                        "isError": True}}

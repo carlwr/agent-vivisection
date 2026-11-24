@@ -32,6 +32,11 @@ def reserve(trace: str, name: str, cap: int) -> bool:
         return True
 
 
+def exhausted(cap: int) -> str:
+    """The refusal past a budget, as the AUT sees it."""
+    return f"invocation budget exhausted ({cap}/{cap}); refusing"
+
+
 def read(trace, strict: bool = False) -> list[dict]:
     """A trace's records; none if it is missing. A line that is not a JSON
     object raises if `strict`, else is skipped with a warning — the AUT can

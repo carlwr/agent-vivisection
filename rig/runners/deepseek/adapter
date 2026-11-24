@@ -41,7 +41,8 @@ def function(name, description, parameters=None):
 
 BASH = function(
     "bash",
-    "Run a single shell command and return its stdout (truncated to 16 KB). "
+    "Run a single shell command and return its stdout (truncated to "
+    f"{CLIP // 1000} KB). "
     "stderr is appended after a [stderr] header. "
     "The command may invoke any CLI on PATH.",
     {"type": "object", "properties": {"command": {"type": "string"}},

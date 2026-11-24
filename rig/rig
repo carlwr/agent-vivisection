@@ -32,7 +32,7 @@ if sys.version_info < (3, 11):
              f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
 import tracelog
-from runner import TIMED_OUT
+from runner import TIMED_OUT, WORK
 from session import IMAGE as IMAGE_SOURCE
 from session import Session, SessionDir, Tool, TurnDir, TurnStats
 
@@ -58,7 +58,6 @@ PROMPT = STATE / "prompt.txt"
 SYSTEM_PROMPT = STATE / "system-prompt.txt"
 EGRESS_LOG = PurePosixPath("/tmp/egress.jsonl")  # in the egress sidecar
 BIN = PurePosixPath("/usr/local/bin")  # where the AUT finds a CLI
-WORK = PurePosixPath("/home/user/work")  # the AUT's work dir
 # the rig's python survives a variant hiding python3; -E -s: the AUT's env
 # can't reach it
 PY = [str(ROOT / "bin/python3"), "-E", "-s"]
@@ -897,7 +896,7 @@ def parser():
         help="calls per tool and turn, past it refused (default 0: no "
              "cap); what counts as a call: README.md")
     add("--timeout", type=int, default=300, metavar="SECS",
-        help="default 300")
+        help="default %(default)s")
     add("--no-tools", action="store_true",
         help="no tools at all this turn, where the runner supports it")
 

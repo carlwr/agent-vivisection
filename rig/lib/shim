@@ -85,7 +85,7 @@ def main():
               "pid": os.getpid(), "ppid": ppid, "parent_cmd": parent_cmd(ppid)}
 
     if not tracelog.reserve(trace, name, cap):
-        msg = f"{name}: invocation budget exhausted ({cap}/{cap}); refusing\n"
+        msg = f"{name}: {tracelog.exhausted(cap)}\n"
         emit(2, msg.encode())
         tracelog.append(trace, {**record, "stdin": "", "stdout": "",
                                 "stderr": msg, "exit": NOT_RUN,

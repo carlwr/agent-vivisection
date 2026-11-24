@@ -43,6 +43,11 @@ class TurnDir(Generic[P]):
     def of(cls, parent: P, n: int) -> "TurnDir[P]":
         return cls(parent / f"{TURN_PREFIX}{n}")
 
+    @property
+    def n(self) -> int:
+        """The turn's number, from the dir's name."""
+        return int(self.path.name.removeprefix(TURN_PREFIX))
+
     def transcripts(self) -> list[Path]:
         """Runner-native event streams, whatever their format."""
         return sorted(Path(self.path).glob("transcript.*"))
@@ -82,11 +87,8 @@ class SessionDir:
 
     def turns(self) -> list[TurnDir[Path]]:
         """Its turn dirs, in turn order."""
-        def number(d):
-            return int(d.name.removeprefix(TURN_PREFIX))
-
-        dirs = sorted(self.path.glob(f"{TURN_PREFIX}*"), key=number)
-        return [TurnDir(d) for d in dirs]
+        dirs = [TurnDir(d) for d in self.path.glob(f"{TURN_PREFIX}*")]
+        return sorted(dirs, key=lambda td: td.n)
 
 
 IMAGE = "image:"  # a Tool source: the image's own command, at the path after

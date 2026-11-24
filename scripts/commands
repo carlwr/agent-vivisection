@@ -18,10 +18,17 @@ import re
 import sys
 from pathlib import Path
 
+LIB = Path(__file__).resolve().parent.parent / "rig" / "lib"
+if sys.version_info < (3, 11):
+    sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
+             f"not {sys.version.split()[0]}")
+sys.path.insert(0, str(LIB))  # the module below
+from session import SessionDir, read_json
+
 
 def claude(td):
     calls, errors = [], {}
-    for e in lines(td / "transcript.jsonl"):
+    for e in lines(td.transcript):
         content = (e.get("message") or {}).get("content")
         for c in content if isinstance(content, list) else []:
             if c.get("type") == "tool_use" and c.get("name") == "Bash":
@@ -35,7 +42,7 @@ def claude(td):
 
 
 def codex(td):
-    for e in lines(td / "transcript.jsonl"):
+    for e in lines(td.transcript):
         it = e.get("item") or {}
         if e.get("type") == "item.completed" and \
                 it.get("type") == "command_execution":
@@ -43,7 +50,7 @@ def codex(td):
 
 
 def opencode(td):
-    for e in lines(td / "transcript.jsonl"):
+    for e in lines(td.transcript):
         part = e.get("part") or {}
         if e.get("type") == "tool_use" and part.get("tool") == "bash":
             state = part.get("state") or {}
@@ -52,7 +59,7 @@ def opencode(td):
 
 
 def deepseek(td):
-    f = td / "transcript.json"
+    f = td.path / "transcript.json"
     calls = json.loads(f.read_text()) if f.exists() else []
     for call in calls:
         results = {r["id"]: r["content"]
@@ -92,22 +99,18 @@ def main(argv):
         pattern, argv = re.compile(argv[1]), argv[2:]
     if not argv or argv[0] in ("-h", "--help"):
         sys.exit(__doc__)
-    for sd in map(Path, argv):
-        sj = sd / "session.json"
-        if not sj.exists():
+    for sdir in map(SessionDir, map(Path, argv)):
+        if not sdir.exists():
             continue
-        runner = json.loads(sj.read_text()).get("runner")
+        runner = read_json(sdir.record).get("runner")
         read = READERS.get(runner)
         if not read:
             continue
-        turns = sorted(sd.glob("turn-*"),
-                       key=lambda p: int(p.name.split("-")[1]))
-        for td in turns:
-            turn = int(td.name.split("-")[1])
+        for td in sdir.turns():
             for command, code in read(td):
                 if pattern and not pattern.search(command):
                     continue
-                print(json.dumps({"session": sd.name, "turn": turn,
+                print(json.dumps({"session": sdir.path.name, "turn": td.n,
                                   "runner": runner, "command": command,
                                   "exit": code}))
 
