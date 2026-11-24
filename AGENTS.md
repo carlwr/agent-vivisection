@@ -5,13 +5,21 @@
 - Agents may not edit `SECURITY.md`; tell the user and suggest updates.
 - Agents may not read from or list files under `.non-vcs/`, unless asked to explicitly by the user.
 
-## Python
+### repo-root README.md: all prose is human-only
 
-After editing Python: `dev/check`, then the self-tests — `DEVELOPMENT.md`, Checks.
+summary: ./README.md is and shall remain the voice of the human maintainer.
 
-## Skill docs
+Agents MAY NOT:
+- edit the prose/phrasing of prose
+- inform the user of grammatical errors or non-idiomatic use of English
+- suggest exact prose/phrasing to add
 
-Before editing them: `DEVELOPMENT.md`, Skill docs.
+Agents MAY:
+- inform the user about factual errors or omissions
+- correct obvious mis-spellings
+- suggest information to add (express as non-prose; e.g. convey the information as a bullet list or with incomplete sentences)
+- correct or change identifier-like mentions, technical names, and quoted code/commands
+- add, correct or change markdown- and html formatting, links, internal references, images, badges etc.
 
 ## DRY: one home per fact
 
@@ -27,6 +35,14 @@ A fact lives in one place: copies drift.
 - the top-level README: the user's — no home for what the orchestrator needs; rarely pointed to
 - code alike: one definition; derive text where code can
 - a new or changed fact: search for copies first; collapse them
+
+## Python
+
+After editing Python: `dev/check`, then the self-tests — `DEVELOPMENT.md`, Checks.
+
+## Skill docs
+
+Before editing them: `DEVELOPMENT.md`, Skill docs.
 
 ## Git; commits
 
