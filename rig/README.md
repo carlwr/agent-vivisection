@@ -89,7 +89,6 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 
 - the contract — arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`
 - per-runner auth, models, pass-through `-- ARGS` and caveats: `runners/<name>/README.md`
-- adding a runner: that dir, the CLI install in `image/Dockerfile`, fixtures for `test/adapters`
 
 ## usage.json
 
@@ -124,10 +123,3 @@ rig start "$s" --variant zsh ...
 
 - `image/Dockerfile`; agent CLI versions are build args, default latest
 - `session.json` `.image_id`, `.runner_version`, `.rig_revision`: pin those when comparing runs
-
-## Self-test
-
-Run after changing the rig — no model or credentials; what each covers and needs: its header.
-
-- `test/run`: the rig end to end, in real containers
-- `test/adapters`: the runner adapters, no docker

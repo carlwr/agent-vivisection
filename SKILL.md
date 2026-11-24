@@ -13,16 +13,11 @@ Agents-under-test (AUTs) use tools — CLIs, stdio MCP servers — in isolated s
 
 ## META
 
-> Source: this repo, `github.com/carlwr/agent-vivisection`; a skills dir may reach it through a symlink — edit the physical files only.
->
-> Editing this skill: `DEVELOPMENT.md` first.
->
 > Design posture:
 >
 > - Tool- and purpose-agnostic: a CLI or an MCP server; a UX study or a comparison, on any outcome.
 > - Tools, domain, purpose, and outcomes are study inputs.
 > - A tool's docs, examples, and surface (flags, subcommands, MCP tool schemas) are AUT observations.
-> - Skill text, rig docs, and shim code describe study mechanics — standalone: `DEVELOPMENT.md`.
 > - `rig/` runs AUTs and knows sessions, turns, tools — never modes, methods or domains; the skill composes them from its primitives.
 > - A mode's or method's specifics live in its own file (`modes/`, `methods/`); all other text names none — an orchestrator reads only the selected ones.
 
