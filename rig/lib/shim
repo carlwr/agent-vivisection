@@ -17,6 +17,7 @@ timing, no stdout/stderr interleaving.
 """
 import os
 import select
+import stat
 import subprocess
 import sys
 import time
@@ -41,13 +42,23 @@ def parent_cmd(ppid):
 
 
 def pending_stdin():
-    """Stdin if data arrives within 0.2s: agent harnesses may leave it an
-    open, silent pipe, which a read would block on."""
+    """Stdin for the real binary: None to inherit fd 0 as is — a TTY,
+    /dev/null or a closed fd carry nothing to trace, and a pipe in their
+    place changes what a CLI does (rg searches a piped stdin, not the work
+    dir); a pipe or file: its data if it arrives within 0.2s — agent
+    harnesses may leave it an open, silent pipe, which a read would block
+    on."""
     try:
-        if os.isatty(0) or not select.select([0], [], [], 0.2)[0]:
+        mode = os.fstat(0).st_mode
+    except OSError:  # fd 0 closed
+        return None
+    if not (stat.S_ISFIFO(mode) or stat.S_ISREG(mode) or stat.S_ISSOCK(mode)):
+        return None
+    try:
+        if not select.select([0], [], [], 0.2)[0]:
             return b""
         return sys.stdin.buffer.read()
-    except (OSError, ValueError):  # fd 0 closed
+    except (OSError, ValueError):
         return b""
 
 
@@ -91,7 +102,7 @@ def main():
     rc = rc if rc >= 0 else 128 - rc  # killed by a signal: the shell's way
     emit(1, out)
     emit(2, err)
-    tracelog.append(trace, {**record, "stdin": text(stdin),
+    tracelog.append(trace, {**record, "stdin": text(stdin or b""),
                             "stdout": text(out), "stderr": text(err),
                             "exit": rc})
     return rc

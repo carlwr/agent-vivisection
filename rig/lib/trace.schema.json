@@ -45,7 +45,7 @@
     },
     "stdin": {
       "type": "string",
-      "description": "Bytes pending on stdin within 0.2 s, invalid UTF-8 replaced. Empty for a TTY, or when nothing was pending."
+      "description": "Bytes pending on stdin within 0.2 s, invalid UTF-8 replaced. Empty when nothing was pending, or for a stdin that is no pipe, socket or file — a TTY, /dev/null, closed: the CLI inherits it as is."
     },
     "stdout": {
       "type": "string",

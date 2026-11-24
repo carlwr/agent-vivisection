@@ -241,7 +241,7 @@ def image_tools(tmp, base, turn):
     """--tool NAME: the image's own command, traced in place; --env
     NAME=VALUE: a plain setting, not redacted."""
     s = SessionDir(tmp / "s3")
-    r = rig("start", s.path, *base, "--tool", "base64",
+    r = rig("start", s.path, *base, "--tool", "base64", "--tool", "stat",
             "--env", "RIG_TEST_PLAIN=plain-0451")
     check(r.returncode == 0, "start: image tool, plain setting")
     if r.returncode:
@@ -256,10 +256,14 @@ def image_tools(tmp, base, turn):
         print(sh("printf hi | base64"))
         print(sh("command -v base64"))
         print(os.environ["RIG_TEST_PLAIN"])
+        print(sh("stat -L -c 'stdin: %F' /dev/stdin </dev/null"))
     """, "--max-invocations", "1")
-    check(len(t.trace) == 1 and t.trace[0]["argv"] == ["base64"]
-          and t.trace[0]["stdin"] == "hi" and t.trace[0]["stdout"] == "aGk=\n"
+    b64 = [x for x in t.trace if x["argv"][0] == "base64"]
+    check(len(b64) == 1 and b64[0]["argv"] == ["base64"]
+          and b64[0]["stdin"] == "hi" and b64[0]["stdout"] == "aGk=\n"
           and "aGk=" in t.final, "image tool traced in place, I/O intact")
+    check("stdin: character special file" in t.final,
+          "a /dev/null stdin reaches the CLI as is, not as a pipe")
     check("/usr/local/bin/base64" in t.final and "plain-0451" in t.final
           and not t.stats["redacted"],
           "image tool's wrapper first on PATH; plain setting not redacted")
