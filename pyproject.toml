@@ -1,8 +1,11 @@
 [project]
 name = "agent-vivisection"
 version = "0"
-# the host's floor; no dependencies
+# the host's floor; no runtime dependencies
 requires-python = ">=3.11"
+
+[dependency-groups]
+dev = ["hypothesis>=6.170"]  # test/props.py
 
 [tool.ruff]
 line-length = 80  # .editorconfig's
@@ -16,9 +19,14 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["runner", "session", "tracelog"]
+known-first-party = ["rig", "runner", "session", "tracelog"]
 
 [tool.pyright]
 pythonVersion = "3.11"  # requires-python's
 typeCheckingMode = "standard"
-extraPaths = ["skills/agent-vivisection/rig/lib"]  # the scripts' sys.path.insert
+extraPaths = [  # the scripts' sys.path.insert
+  "skills/agent-vivisection/rig/lib",
+  "skills/agent-vivisection/rig",
+]
+venvPath = "."
+venv = ".venv"  # uv's: the dev group

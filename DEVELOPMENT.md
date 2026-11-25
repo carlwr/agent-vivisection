@@ -1,6 +1,6 @@
 # Development
 
-Python, stdlib only: no dependencies, runtime or dev.
+Python, stdlib only at runtime; dev: `pyproject.toml`'s dev group.
 
 Every Python file ends in `.py`, executables too: `.editorconfig`, ruff and pyright select by extension.
 
@@ -16,7 +16,7 @@ On PATH:
 
 - uv
 - ruff, pyright — any recent version
-- docker — for `test/run.py` only
+- docker — for `test/run.py`, `test/props.py`
 
 ## Checks
 
@@ -24,9 +24,11 @@ On PATH:
 dev/check                  # ruff + pyright, all Python files
 uv run test/adapters.py    # the runner adapters; no docker
 uv run test/run.py         # the rig end to end; docker: the rig's image
+uv run test/props.py       # properties (Hypothesis); docker: the rig's image
 ```
 
-- the self-tests: after changing the rig — no model or credentials; what each covers and needs: its header
+- the self-tests: after changing the rig; what each covers and needs: its header
+  - never a provider's API — no model, no credentials: deterministic, quick, free
 - a new runner: its dir under `skills/agent-vivisection/rig/runners/`, its CLI's install in `skills/agent-vivisection/rig/image/Dockerfile`, fixtures for `test/adapters.py` (its header)
 - live — after rig changes (self-tests first), or to exercise the skill; spends API credit: agents ask first
   - cheapest models; short items that still need the tool — not answerable from memory
