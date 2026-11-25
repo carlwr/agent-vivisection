@@ -16,23 +16,48 @@ import select
 import socket
 import threading
 import time
+from collections.abc import Callable, Iterable
+from typing import Any, NamedTuple
 
 HEAD_MAX = 65536
 IDLE = 600  # seconds a tunnel may sit silent
 
 
-def allowed(host, rules):
-    host = host.lower().rstrip(".")
-    return any(r == "*" or host == r or (r.startswith(".") and
-                             (host == r[1:] or host.endswith(r)))
-               for r in rules)
+class Request(NamedTuple):
+    """A request line's target; None where unparsable."""
+
+    method: str | None
+    host: str | None
+    port: int | None
 
 
-def target(line):
-    """(method, host, port) of a request line; host None if unparsable."""
+def normal(host: str) -> str:
+    """A host name as compared: case-insensitive, its root dot optional."""
+    return host.lower().rstrip(".")
+
+
+def allowed(host: str, rules: Iterable[str]) -> bool:
+    """Whether a rule admits the host; rules as `rig start --allow-host`
+    takes them."""
+    host = normal(host)
+    return any(r == "*" or host == r
+               or r.startswith(".") and (host == r[1:] or host.endswith(r))
+               for r in map(normal, rules))
+
+
+def port_number(text: str) -> int | None:
+    """A TCP port, in ASCII digits; None if not one."""
+    if not (text.isascii() and text.isdigit()):
+        return None
+    port = int(text)
+    return port if 0 < port < 1 << 16 else None
+
+
+def target(line: str) -> Request:
+    """A request line's target."""
     parts = line.split()
     if len(parts) != 3:
-        return None, None, None
+        return Request(None, None, None)
     method, uri = parts[0], parts[1]
     if method == "CONNECT":
         host, _, port = uri.rpartition(":")
@@ -42,18 +67,26 @@ def target(line):
         host, sep, port = hostport.rpartition(":")
         if not sep:
             host, port = hostport, "80"
-    host = host.strip("[]")
-    return method, host or None, int(port) if port.isdigit() else None
+    return Request(method, host.strip("[]") or None, port_number(port))
 
 
-def refuse(conn, status, why):
+def destination(req: Request, rules: Iterable[str]) -> tuple[str, int] | None:
+    """Where to tunnel the request to; None: refused — plain HTTP too, the
+    module's docstring says why."""
+    if req.method == "CONNECT" and req.host is not None \
+            and req.port is not None and allowed(req.host, rules):
+        return req.host, req.port
+    return None
+
+
+def refuse(conn: socket.socket, status: str, why: str) -> None:
     body = f"egress filter: {why}\n".encode()
     conn.sendall(f"HTTP/1.1 {status}\r\nContent-Type: text/plain\r\n"
                  f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
                  .encode() + body)
 
 
-def relay(a, b):
+def relay(a: socket.socket, b: socket.socket) -> None:
     socks = [a, b]
     while True:
         ready, _, _ = select.select(socks, [], [], IDLE)
@@ -66,7 +99,8 @@ def relay(a, b):
             (b if s is a else a).sendall(data)
 
 
-def handle(conn, rules, log):
+def handle(conn: socket.socket, rules: list[str],
+           log: Callable[[dict[str, Any]], None]) -> None:
     upstream = None
     try:
         head = b""
@@ -75,24 +109,21 @@ def handle(conn, rules, log):
             if not chunk:
                 return
             head += chunk
-        line = head.split(b"\r\n", 1)[0].decode("latin-1")
-        method, host, port = target(line)
-        ok = method == "CONNECT" and host is not None and port is not None \
-            and allowed(host, rules)
-        log({"t": round(time.time(), 3), "method": method, "host": host,
-             "port": port, "allowed": ok})
-        if method != "CONNECT":
+        req = target(head.split(b"\r\n", 1)[0].decode("latin-1"))
+        dest = destination(req, rules)
+        log({"t": round(time.time(), 3), **req._asdict(),
+             "allowed": dest is not None})
+        if req.method != "CONNECT":
             refuse(conn, "403 Forbidden", "only HTTPS (CONNECT) is proxied")
             return
-        if not ok:
+        if dest is None:
             refuse(conn, "403 Forbidden",
-                   f"{host} is not reachable from this environment")
+                   f"{req.host} is not reachable from this environment")
             return
-        assert host is not None and port is not None  # ok: both parsed
         try:
-            upstream = socket.create_connection((host, port), timeout=30)
+            upstream = socket.create_connection(dest, timeout=30)
         except OSError as e:
-            refuse(conn, "502 Bad Gateway", f"{host}: {e}")
+            refuse(conn, "502 Bad Gateway", f"{req.host}: {e}")
             return
         upstream.settimeout(None)
         conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -114,18 +145,17 @@ def main():
     p.add_argument("--log", required=True)
     p.add_argument("--allow", action="append", default=[])
     args = p.parse_args()
-    rules = [r.lower() for r in args.allow]
     lock = threading.Lock()
     out = open(args.log, "a", buffering=1)
 
-    def log(record):
+    def log(record: dict[str, Any]) -> None:
         with lock:
             out.write(json.dumps(record) + "\n")
 
     server = socket.create_server(("0.0.0.0", args.port), backlog=128)
     while True:
         conn, _ = server.accept()
-        threading.Thread(target=handle, args=(conn, rules, log),
+        threading.Thread(target=handle, args=(conn, args.allow, log),
                          daemon=True).start()
 
 
