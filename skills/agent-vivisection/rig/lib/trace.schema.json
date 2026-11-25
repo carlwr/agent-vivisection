@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "trace shim record",
-  "description": "One record per CLI invocation through the shim, refused ones included — of one of three shapes (oneOf), told apart by key: separate (stdout, stderr), merged (merged: the two as one), unfinished (no end recorded). The trace file is JSONL: one record per line.",
+  "description": "One record per CLI invocation through the shim, refused ones included — of one of three shapes (oneOf), told apart by key: separate (stdout, stderr), merged (merged: the two as one), unfinished (no end recorded). The trace file is JSONL: one record per line, in order of their start (ts) — assembled on the host from the shim's raw records (tracelog).",
   "type": "object",
   "required": [
     "ts",
@@ -56,6 +56,10 @@
       "type": "string",
       "description": "As stdout, for stderr. For a refused invocation: the refusal message; for one that could not start, the reason."
     },
+    "ts_end": {
+      "type": "number",
+      "description": "Unix epoch seconds, fractional, as the real binary exited — or, refused or not started, as the shim gave up."
+    },
     "exit": {
       "type": "integer",
       "description": "Exit status of the real binary; 128+N when killed by signal N; 127 when refused or not found; 126 when found but not executable."
@@ -70,24 +74,24 @@
     },
     "unfinished": {
       "const": true,
-      "description": "Present when the shim never recorded the invocation's end — killed outright (SIGKILL, e.g. an agent CLI tearing down its commands), or the CLI still running when the turn ended: what it started with only, no streams nor exit. Added at the turn's end (tracelog.settle)."
+      "description": "Present when the shim never recorded the invocation's end — killed outright (SIGKILL, e.g. an agent CLI tearing down its commands), or the CLI still running when the turn ended: what it started with only: no streams, exit nor ts_end."
     },
     "truncated": {
       "type": "array",
       "items": { "enum": ["stdout", "stderr", "merged"] },
       "minItems": 1,
-      "description": "Present when a stream passed the shim's keep limit (shim.py KEEP): the field holds its start; the CLI and its reader got all of it."
+      "description": "Present when a stream passed the shim's keep limit (tracelog KEEP): the field holds its start; the CLI and its reader got all of it."
     }
   },
   "oneOf": [
     {
       "title": "separate",
-      "required": ["stdout", "stderr", "exit"],
+      "required": ["stdout", "stderr", "exit", "ts_end"],
       "properties": { "merged": false, "unfinished": false }
     },
     {
       "title": "merged",
-      "required": ["merged", "exit"],
+      "required": ["merged", "exit", "ts_end"],
       "properties": { "stdout": false, "stderr": false, "unfinished": false }
     },
     {
@@ -95,7 +99,7 @@
       "required": ["unfinished"],
       "properties": {
         "stdout": false, "stderr": false, "merged": false,
-        "exit": false, "refused": false, "truncated": false
+        "exit": false, "ts_end": false, "refused": false, "truncated": false
       }
     }
   ]

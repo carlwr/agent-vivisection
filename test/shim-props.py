@@ -34,7 +34,6 @@ sys.path[:0] = ["/opt/props/site", "/opt/rig/lib"]  # props.py's copies
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-import shim
 import tracelog
 
 SHIM = json.loads(os.environ["SHIM"])
@@ -284,7 +283,7 @@ def invocation(plan: Plan):
         cli.chmod(0o755)
         trace, read_log, seen_log = tmp / "trace", tmp / "read", tmp / "seen"
         env = {**os.environ, "VIVI_REAL_BIN": str(cli),
-               "VIVI_TRACE_FILE": str(trace), "VIVI_NAME": "cli",
+               "VIVI_TRACE_DIR": str(trace), "VIVI_NAME": "cli",
                "PLAN": json.dumps({"ops": plan.ops, "end": plan.end}),
                "READ_LOG": str(read_log), "SEEN_LOG": str(seen_log)}
         stdin = offer(plan, tmp)
@@ -301,7 +300,7 @@ def invocation(plan: Plan):
         got = read_log.read_bytes()
         seen = json.loads(seen_log.read_text())
         argv = [bytes.fromhex(a) for a in seen["argv"]]
-        records = tracelog.invocations(trace, strict=True)
+        records = tracelog.assemble(trace, strict=True)
 
     def written(*to: str) -> bytes:
         return b"".join(bytes.fromhex(a) for op, a in plan.ops if op in to)
@@ -363,7 +362,7 @@ def signals(sends: list[tuple[float, signal.Signals]]):
         cli.write_text(CATCHER)
         cli.chmod(0o755)
         env = {**os.environ, "VIVI_REAL_BIN": str(cli),
-               "VIVI_TRACE_FILE": str(trace), "VIVI_NAME": "cli",
+               "VIVI_TRACE_DIR": str(trace), "VIVI_NAME": "cli",
                "CATCH": " ".join(str(int(s)) for s in SIGNALED),
                "GOT": str(got)}
         p = subprocess.Popen(SHIM, env=env, stdin=subprocess.DEVNULL,
@@ -377,12 +376,12 @@ def signals(sends: list[tuple[float, signal.Signals]]):
         left = running(str(cli))
         for pid in left:
             os.kill(pid, signal.SIGKILL)
-        records = tracelog.invocations(trace, strict=True)
+        records = tracelog.assemble(trace, strict=True)
         caught = ({int(x) for x in got.read_text().split()} if got.exists()
                   else None)
     sent = {sig for _, sig in sends}
     assert not left, "the CLI left running"
-    if not records:  # ended before the CLI ran
+    if not records or "unfinished" in records[0]:  # ended before the CLI ran
         assert caught is None and (-p.returncode in sent or startup_cut(
             p.returncode, err, sent)), f"status: {p.returncode}, {show(err)}"
         return
@@ -423,7 +422,7 @@ def forwarded(sig: int, ignored: bool, handles: bool):
     """A signal sent to the shim once the CLI runs, as if sent to the CLI:
     one its caller ignores, ignored by it still — unless it handles it;
     else its default. The shim killed outright: the CLI with it, the call
-    settled as unfinished."""
+    unfinished."""
     killed = sig == signal.SIGKILL  # neither ignored nor handled
     ignored, handles = ignored and not killed, handles and not killed
     with tempfile.TemporaryDirectory() as d:
@@ -432,7 +431,7 @@ def forwarded(sig: int, ignored: bool, handles: bool):
         cli.write_text(HANDLER)
         cli.chmod(0o755)
         env = {**os.environ, "VIVI_REAL_BIN": str(cli),
-               "VIVI_TRACE_FILE": str(trace), "VIVI_NAME": "cli",
+               "VIVI_TRACE_DIR": str(trace), "VIVI_NAME": "cli",
                "SIG": str(sig), "HANDLE": str(int(handles)),
                "READY": str(ready)}
 
@@ -452,11 +451,10 @@ def forwarded(sig: int, ignored: bool, handles: bool):
             time.sleep(0.01)
         for pid in left:
             os.kill(pid, signal.SIGKILL)
-        settled = tracelog.settle(trace)
-        [r] = tracelog.invocations(trace, strict=True)
+        [r] = tracelog.assemble(trace, strict=True)
     assert not left, "the CLI left running"
-    assert (settled, "unfinished" in r, "exit" in r) == (
-        killed, killed, not killed), f"settled {settled}: {show(r)}"
+    assert ("unfinished" in r, "exit" in r) == (killed, not killed), \
+        f"record: {show(r)}"
     if handles:
         expected = (0, f"{sig}\n".encode())
     elif ignored or sig in DEFAULT_IGNORED:
@@ -499,38 +497,30 @@ def not_run():
         for name, (status, why) in cases.items():
             trace = tmp / f"{name}.trace"
             env = {**os.environ, "VIVI_REAL_BIN": str(tmp / name),
-                   "VIVI_TRACE_FILE": str(trace), "VIVI_NAME": "cli"}
+                   "VIVI_TRACE_DIR": str(trace), "VIVI_NAME": "cli"}
             p = subprocess.run(SHIM, env=env, capture_output=True,
                                stdin=subprocess.DEVNULL)
-            [r] = tracelog.invocations(trace, strict=True)
+            [r] = tracelog.assemble(trace, strict=True)
             msg = f"cli: {why}\n"
             assert "stderr" in r, f"{name}: {show(r)}"
             assert (p.returncode, p.stderr, r["exit"], r["stderr"]) == (
                 status, msg.encode(), status, msg), f"{name}: {show(r)}"
 
 
-@settings(max_examples=200, database=None)
-@given(st.lists(st.binary(max_size=8), max_size=6), st.integers(0, 24))
-def keep_limit(chunks: list[bytes], keep: int):
-    """A record keeps a stream's first KEEP bytes; past them, the stream is
-    listed `truncated`."""
-    kept, shim.KEEP = shim.KEEP, keep
-    try:
-        stdout = shim.Kept()
-        for chunk in chunks:
-            stdout.add(chunk)
-        ran = shim.Ran(0, {"stdout": stdout, "stderr": shim.Kept()})
-        started: tracelog.Started = {
-            "ts": 0.0, "argv": ["cli"], "cwd": "/", "pid": 1, "ppid": 0,
-            "parent_cmd": "", "stdin_kind": "null"}
-        r = shim.invocation(started, ran)
-    finally:
-        shim.KEEP = kept
-    whole = b"".join(chunks)
-    assert "stdout" in r \
-        and r["stdout"] == whole[:keep].decode("utf-8", "replace"), show(r)
-    assert r.get("truncated", []) == (["stdout"] if len(whole) > keep
-                                      else []), show(r)
+def keep_cut():
+    """A stream past the keep limit: its reader gets all of it, the record
+    its first KEEP bytes — the stream listed `truncated`."""
+    n = tracelog.KEEP + 1
+    with tempfile.TemporaryDirectory() as d:
+        trace = Path(d) / "trace"
+        env = {**os.environ, "VIVI_REAL_BIN": "/usr/bin/head",
+               "VIVI_TRACE_DIR": str(trace), "VIVI_NAME": "head"}
+        p = subprocess.run([*SHIM, "-c", str(n), "/dev/zero"], env=env,
+                           capture_output=True, stdin=subprocess.DEVNULL)
+        [r] = tracelog.assemble(trace, strict=True)
+    assert len(p.stdout) == n, f"stdout: {len(p.stdout)}"
+    assert "stdout" in r and len(r["stdout"]) == tracelog.KEEP \
+        and r.get("truncated") == ["stdout"], show(r)
 
 
 # --- differential: direct vs through the shim ---
@@ -556,6 +546,7 @@ class Scenario:
     ignored: frozenset[int]
     blocked: frozenset[int]
     keep: int | None  # stdout's reader closes past this many bytes
+    recorded: bool  # False: a trace dir the shim can't make
 
 
 @st.composite
@@ -573,7 +564,8 @@ def scenarios(draw) -> Scenario:
         stderr = "closed"
     ignored = draw(st.frozensets(st.sampled_from(IGNORABLE)))
     blocked = draw(st.frozensets(st.sampled_from(BLOCKABLE)))
-    return Scenario(plan, cli, stdout, stderr, ignored, blocked, keep)
+    return Scenario(plan, cli, stdout, stderr, ignored, blocked, keep,
+                    draw(st.booleans()))
 
 
 class Tty(Offer):
@@ -708,7 +700,8 @@ def observe(sc: Scenario, tmp: Path, shimmed: bool) -> dict[str, Any]:
            "PLAN": json.dumps({"ops": sc.plan.ops, "end": sc.plan.end})}
     if shimmed:
         argv, exe = [*SHIM, *args], None
-        env |= {"VIVI_REAL_BIN": real, "VIVI_TRACE_FILE": str(tmp / "trace"),
+        trace = tmp / ("trace" if sc.recorded else "ro/trace")
+        env |= {"VIVI_REAL_BIN": real, "VIVI_TRACE_DIR": str(trace),
                 "VIVI_NAME": "cli"}
     else:
         argv, exe = [b"cli", *args], installed
@@ -815,6 +808,7 @@ def differential(sc: Scenario):
             (tmp / where).mkdir()
             (tmp / where / "cli").write_text(CLI)
             (tmp / where / "cli").chmod(0o755)
+        (tmp / "ro").mkdir(0o555)
         direct = observe(sc, tmp, shimmed=False)
         shimmed = observe(sc, tmp, shimmed=True)
     unexplained = []
@@ -874,7 +868,7 @@ if __name__ == "__main__":
     extra = os.open(os.devnull, os.O_RDONLY)
     os.dup2(extra, EXTRA_FD, inheritable=False)
     os.close(extra)
-    for test in (invocation, signals, forwarded, not_run, keep_limit,
+    for test in (invocation, signals, forwarded, not_run, keep_cut,
                  deviations_documented, differential):
         check(test)
     for i, e in enumerate(DEVIATIONS):

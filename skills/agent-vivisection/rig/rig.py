@@ -13,10 +13,12 @@ import os
 import random
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Iterable
@@ -572,7 +574,7 @@ def mcp_map(session, out, cap):
 def stage(session, out, args):
     """Copy the turn's inputs in: the shim's env, the MCP map, the prompt."""
     cap = args.max_invocations
-    env = (f"export VIVI_TRACE_FILE={out.trace} "
+    env = (f"export VIVI_TRACE_DIR={out.raw_trace} "
            f"VIVI_MAX_INVOCATIONS={cap}\n")
     mcp = {} if args.no_tools else mcp_map(session, out, cap)
     put(session.container, {
@@ -648,6 +650,27 @@ def copy_out(session, out, dst, prompt):
     docker("cp", "-q", f"{session.container}:{out.path}", dst.path)
     docker("cp", "-q", f"{session.container}:{WORK}", dst.work)
     dst.prompt.write_bytes(prompt.read_bytes())
+
+
+def assemble(dst: TurnDir[Path]) -> int:
+    """The turn's trace, from the shim's raw records copied out — dropped
+    then; how many invocations are unfinished."""
+    records = tracelog.assemble(dst.raw_trace)
+    write_trace(dst.trace, records)
+    if dst.raw_trace.is_symlink() or not dst.raw_trace.is_dir():
+        dst.raw_trace.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(dst.raw_trace)
+    return sum("unfinished" in r for r in records)
+
+
+def write_trace(trace: Path, records: Iterable[tracelog.Invocation]) -> None:
+    """Records as a JSONL trace, put in place whole: what was at its path —
+    the AUT's to plant, a link too — replaced, not followed."""
+    fd, tmp = tempfile.mkstemp(dir=trace.parent, prefix=f".{trace.name}.")
+    with open(fd, "wb") as f:
+        f.writelines(map(tracelog.line, records))
+    os.replace(tmp, trace)
 
 
 def redact(td, secrets):
@@ -862,7 +885,7 @@ def turn(args):
     wall = time.monotonic() - t0
 
     copy_out(session, out, dst, args.prompt_file)
-    unfinished = tracelog.settle(dst.trace)
+    unfinished = assemble(dst)
     blocked = egress_out(session, dst)
     redacted = redact(dst, secrets)
     trace = tracelog.invocations(dst.trace)

@@ -14,7 +14,8 @@ Orchestrator's Agent tool. Cheap, fast, in-process; useful for skill iteration b
 Shim on the host, by hand:
 
 - scratch dir: symlink `rig/lib/shim.py` under the target's name
-- per invocation: a fresh trace file; optionally a budget — env vars: the shim's header
+- per invocation: a fresh trace dir; optionally a budget — env vars: the shim's header
+- after the run: `scripts/assemble.py <trace dir> > trace.jsonl` — the shim records raw; this makes the records
 
 ## Invocation
 
@@ -32,7 +33,7 @@ Each Bash call that invokes the tool must also export the shim's env vars
 (every call: subagent Bash calls run in fresh subshells; env never carries):
 
   export VIVI_REAL_BIN=<absolute path to real binary>
-  export VIVI_TRACE_FILE=<absolute path to trace file>
+  export VIVI_TRACE_DIR=<absolute path to trace dir>
 
 (Required for the shim to function. Don't reason about them.)
 ```

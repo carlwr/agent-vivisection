@@ -220,6 +220,7 @@ def main(tmp):
     image_tools(tmp, base, turn)
     variants(tmp, base, turn)
     shim_fidelity(tmp, base, turn)
+    tampered(tmp, base, turn)
     interrupts(tmp, base, turn)
     mcp_exit(tmp, base, turn)
     work_files(tmp, base, turn)
@@ -387,7 +388,33 @@ def shim_fidelity(tmp, base, turn):
     left = [x for x in t.trace if x.get("unfinished")]
     check(t.stats["unfinished"] == 1 and len(left) == 1
           and left[0]["argv"] == ["sleep", "30"] and "exit" not in left[0],
-          "a call running past the turn: settled, unfinished")
+          "a call running past the turn: recorded unfinished")
+    rig("stop", s.path)
+
+
+def tampered(tmp, base, turn):
+    """An AUT that writes to its raw trace: what it planted skipped — a
+    FIFO, links, junk — the turn not hung; a link at trace.jsonl's path
+    replaced, its target untouched."""
+    s = SessionDir(tmp / "s13")
+    r = rig("start", s.path, *base, "--tool", f"tool={T / 'tool'}")
+    check(r.returncode == 0, "start: tampered trace")
+    if r.returncode:
+        return
+    canary = tmp / "canary"
+    canary.write_text("canary")
+    t = turn(s, rf"""
+        raw = sh(". /opt/rig/state/turn.env; echo $VIVI_TRACE_DIR").strip()
+        print(sh("tool 0 x"))
+        sh(f"mkfifo {{raw}}/fifo; ln -s /etc {{raw}}/link; mkdir {{raw}}/junk"
+           f" && mkfifo {{raw}}/junk/start && echo x > {{raw}}/junk/argv")
+        sh(f"ln -s {canary} {{raw}}/../trace.jsonl")
+    """, "--timeout", "60")
+    check(t.rc == 0 and t.stats["wall_s"] < 30
+          and [x["argv"] for x in t.trace] == [["tool", "0", "x"]]
+          and canary.read_text() == "canary"
+          and not t.dir.trace.is_symlink() and not t.dir.raw_trace.exists(),
+          "tampered raw trace: plants skipped, trace.jsonl not followed")
     rig("stop", s.path)
 
 
@@ -699,6 +726,8 @@ def schemas(tmp):
     check({n for n, _ in records} == set(schema)
           and all(valid(x, schema[n]) for n, x in records),
           f"all {len(records)} trace records match their schemas")
+    check(not list(tmp.glob("*/turn-*/raw-trace")),
+          "raw traces assembled, then dropped")
     x = next(x for n, x in records if n == "trace" and "stdout" in x)
     drifted = [{**x, "extra": 1}, {**x, "refused": False},
                {k: v for k, v in x.items() if k != "exit"},

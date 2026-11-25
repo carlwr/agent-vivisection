@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Trace shim: runs a noninteractive CLI in its caller's place — its stdin
-the caller's, its output streamed through — and appends one JSONL record
-per invocation to a trace.
+the caller's, its output streamed through — and records each invocation in
+a trace dir, raw: tracelog's layout, for the host to assemble.
 
 Install as a symlink under the CLI's name, or exec from a wrapper that sets
 VIVI_NAME.
 
 Env — VIVI_* reach neither the CLI nor its children:
   VIVI_REAL_BIN         the real binary (required)
-  VIVI_TRACE_FILE       the trace, created if missing (required)
-  VIVI_MAX_INVOCATIONS  budget per trace and CLI name; past it, exit
-                        127 and a refused record (default 0: none)
+  VIVI_TRACE_DIR        the trace dir, made if missing — not its parent
+                        (required)
+  VIVI_MAX_INVOCATIONS  budget per trace dir and CLI name; past it, exit
+                        127, recorded refused (default 0: none)
   VIVI_NAME             the CLI's argv[0], and in records (default: the
                         invoked name)
   VIVI_STDIN_FD         where a wrapper moved fd 0, put back first:
@@ -27,7 +28,7 @@ death by a signal, signals it ignores — but for:
   they reach the CLI twice — a CLI that counts them (a second Ctrl-C:
   quit at once) counts two
 - the shim killed by a signal it doesn't forward (SIGKILL): the CLI
-  SIGKILLed with it, its end unrecorded (tracelog.underway)
+  SIGKILLed with it, its end unrecorded — unfinished
 - SIGPIPE and SIGXFSZ: at their defaults, a caller's ignoring them lost
   (Python's subprocess resets them)
 - children it leaves holding stdout or stderr: passed through after its
@@ -37,7 +38,8 @@ death by a signal, signals it ignores — but for:
   it before the CLI runs, untraced — a SIGINT during Python's own may end
   it with exit 1, a KeyboardInterrupt reported on stderr
 
-Record: trace.schema.json, beside this file.
+Recording is best-effort: a trace dir it can't write leaves the CLI as it
+would run, unrecorded — its budget unkept.
 """
 import signal
 
@@ -56,13 +58,12 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Collection, Iterable
-from typing import Any, NamedTuple, NoReturn, cast
+from typing import NamedTuple, NoReturn
 
 import proc
 import tracelog
 
 NOT_FOUND, CANNOT_RUN = 127, 126  # the shell's exit statuses
-KEEP = 16 << 20  # bytes per stream a record keeps; past it, `truncated`
 CHUNK = 1 << 16
 # signals a caller may send the CLI, by the shim's PID: all but the
 # uncatchable, job control's, those the shim's own I/O and limits raise,
@@ -84,127 +85,183 @@ PIDFD_SEND = getattr(signal, "pidfd_send_signal", None)
 F_GETPATH = getattr(fcntl, "F_GETPATH", None)
 
 
-# --- the record's fields ---
+# --- the record ---
 
-def parent_cmd(ppid: int) -> str:
+def parent_cmd(ppid: int) -> bytes:
+    """The caller's command line, its args NUL-separated — or as ps shows
+    it."""
     try:
         with open(f"/proc/{ppid}/cmdline", "rb") as f:
-            argv = f.read().rstrip(b"\0").replace(b"\0", b" ")
-            return argv.decode("utf-8", "replace")
+            return f.read()
     except OSError:  # no /proc, e.g. macOS
         pass
     try:
         ps = ["ps", "-o", "command=", "-p", str(ppid)]
-        return subprocess.run(ps, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(ps, capture_output=True).stdout.strip()
     except OSError:
-        return ""
+        return b""
 
 
-def clean(s: str) -> str:
-    """A str from argv or the filesystem, its undecodable bytes replaced."""
-    return s.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
-
-
-def cwd() -> str:
+def cwd() -> bytes:
     try:
-        return os.getcwd()
+        return os.getcwdb()
     except OSError:  # removed while in it
-        return os.environ.get("PWD", "")
+        return os.environb.get(b"PWD", b"")
+
+
+def stdin_of() -> tuple[str, bytes | None]:
+    """fd 0's kind (tracelog.StdinKind), by fstat — never a read: the CLI's
+    to read; a file's or directory's path, best-effort."""
+    try:
+        st = os.fstat(0)
+    except OSError:
+        return "closed", None
+    kind = next((k for test, k in KINDS if test(st.st_mode)), "other")
+    if kind == "chardev":
+        if os.isatty(0):
+            kind = "tty"
+        elif st.st_rdev == os.stat(os.devnull).st_rdev:
+            kind = "null"
+    return kind, fd_path(0) if kind in ("file", "dir") else None
+
+
+KINDS = [(stat.S_ISFIFO, "pipe"), (stat.S_ISSOCK, "socket"),
+         (stat.S_ISREG, "file"), (stat.S_ISDIR, "dir"),
+         (stat.S_ISCHR, "chardev")]
+
+
+def fd_path(fd: int) -> bytes | None:
+    try:
+        if F_GETPATH is None:
+            return os.fsencode(os.readlink(f"/proc/self/fd/{fd}"))
+        return fcntl.fcntl(fd, F_GETPATH, bytes(1024)).rstrip(b"\0")
+    except OSError:
+        return None
+
+
+def started(argv: list[str], stdin: tuple[str, bytes | None],
+            ts: float) -> dict[str, bytes]:
+    """The record's start, by file — taken first: by the CLI's exit, its
+    caller may be gone, its cwd too."""
+    ppid = os.getppid()
+    kind, path = stdin
+    files = {tracelog.START: fields(ts=ts, pid=os.getpid(), ppid=ppid,
+                                    stdin_kind=kind),
+             tracelog.ARGV: b"".join(os.fsencode(a) + b"\0" for a in argv),
+             tracelog.CWD: cwd(), tracelog.PARENT_CMD: parent_cmd(ppid)}
+    if path is not None:
+        files[tracelog.STDIN_PATH] = path
+    return files
+
+
+def fields(**values: object) -> bytes:
+    return "".join(f"{k} {v}\n" for k, v in values.items()).encode()
+
+
+def put(path: str, data: bytes) -> None:
+    """A new file of data; OSError unless written whole."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
+                 0o644)
+    try:
+        while data:
+            data = data[os.write(fd, data):]
+    finally:
+        os.close(fd)
 
 
 class Kept:
-    """A stream's bytes for the record, up to KEEP."""
+    """A stream's bytes for the record, up to KEEP: appended to its file as
+    they pass. A write that fails ends it, the rest cut."""
 
-    def __init__(self, data: bytes = b""):
-        self.data, self.cut = bytearray(), False
-        self.add(data)
+    def __init__(self, path: str | None = None):
+        self.fd: int | None = None
+        self.n, self.cut = 0, False
+        if path is not None:
+            try:
+                self.fd = os.open(path, os.O_WRONLY | os.O_APPEND
+                                  | os.O_CLOEXEC)
+            except OSError:
+                self.cut = True
 
     def add(self, data: bytes) -> None:
-        room = max(KEEP - len(self.data), 0)
+        room = max(tracelog.KEEP - self.n, 0)
         self.cut |= len(data) > room
-        self.data += data[:room]
+        data = data[:room]
+        while data and self.fd is not None:
+            try:
+                n = os.write(self.fd, data)
+            except OSError:
+                self.cut = True
+                self.stop()
+            else:
+                self.n += n
+                data = data[n:]
 
-    def text(self) -> str:
-        return self.data.decode("utf-8", "replace")
+    def stop(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
 
 
 class Ran(NamedTuple):
     """An invocation's outcome."""
 
     status: int  # the CLI's exit status; negative: killed by that signal
-    outputs: dict[tracelog.Output, Kept]  # what it wrote (Outputs.kept)
+    outputs: dict[str, Kept]  # what it wrote, by stream (Outputs.streams)
+    ended: float  # epoch seconds
     refused: bool = False  # past the budget: not run
 
 
-def caller_of(argv: list[str]) -> tracelog.Caller:
-    """Taken first: by the CLI's exit, its caller may be gone, its cwd too."""
-    ppid = os.getppid()
-    return {"argv": [*map(clean, argv)], "cwd": clean(cwd()),
-            "pid": os.getpid(), "ppid": ppid, "parent_cmd": parent_cmd(ppid)}
+class Record:
+    """The invocation's raw record in the trace dir — tracelog's layout.
+    Best-effort: a write that fails leaves it unrecorded, the CLI run as
+    is."""
 
+    def __init__(self, trace_dir: str, argv: list[str],
+                 stdin: tuple[str, bytes | None]):
+        ts = time.time()
+        self.trace_dir, self.key = trace_dir, f"{ts:.6f}-{os.getpid()}"
+        self.files = started(argv, stdin, ts)
+        self.dir: str | None = None  # once started
+        try:
+            os.mkdir(trace_dir)
+        except OSError:  # made already — or not to be: unrecorded
+            pass
 
-def stdin_of() -> tracelog.Stdin:
-    """fd 0's kind, by fstat — never a read: the CLI's to read; a file's or
-    directory's path, best-effort."""
-    try:
-        st = os.fstat(0)
-    except OSError:
-        return {"stdin_kind": "closed"}
-    kind = kind_of(st.st_mode)
-    if kind == "chardev":
-        if os.isatty(0):
-            kind = "tty"
-        elif st.st_rdev == os.stat(os.devnull).st_rdev:
-            kind = "null"
-    stdin: tracelog.Stdin = {"stdin_kind": kind}
-    if kind in ("file", "dir") and (path := fd_path(0)):
-        stdin["stdin_path"] = path
-    return stdin
+    def start(self, streams: Iterable[str]) -> dict[str, Kept]:
+        """Its start, in place at once — written aside, renamed in — its
+        streams' files empty: the shape. Each stream's Kept."""
+        aside = os.path.join(self.trace_dir, "." + self.key)
+        final = os.path.join(self.trace_dir, self.key)
+        try:
+            os.mkdir(aside)
+            for name, data in {**self.files,
+                               **dict.fromkeys(streams, b"")}.items():
+                put(os.path.join(aside, name), data)
+            os.rename(aside, final)
+            self.dir = final
+        except OSError:
+            pass
+        return {k: Kept(os.path.join(final, k) if self.dir else None)
+                for k in streams}
 
-
-def kind_of(mode: int) -> tracelog.StdinKind:
-    for test, kind in KINDS:
-        if test(mode):
-            return kind
-    return "other"
-
-
-KINDS: list[tuple[Callable[[int], bool], tracelog.StdinKind]] = [
-    (stat.S_ISFIFO, "pipe"), (stat.S_ISSOCK, "socket"), (stat.S_ISREG, "file"),
-    (stat.S_ISDIR, "dir"), (stat.S_ISCHR, "chardev")]
-
-
-def fd_path(fd: int) -> str | None:
-    try:
-        if F_GETPATH is None:
-            path = os.readlink(f"/proc/self/fd/{fd}")
-        else:
-            path = fcntl.fcntl(fd, F_GETPATH, bytes(1024)).rstrip(b"\0")
-            path = os.fsdecode(path)
-    except OSError:
-        return None
-    return clean(path)
-
-
-def invocation(started: tracelog.Started,
-               ran: Ran) -> tracelog.Separate | tracelog.Merged:
-    """The record: Separate or Merged, as `ran.outputs`' streams."""
-    streams = ran.outputs
-    record: dict[str, Any] = {
-        **started, **{k: v.text() for k, v in streams.items()},
-        "exit": tracelog.shell_status(ran.status)}
-    if ran.refused:
-        record["refused"] = True
-    cut = [k for k, v in streams.items() if v.cut]
-    if cut:
-        record["truncated"] = cut
-    return cast(tracelog.Separate | tracelog.Merged, record)
-
-
-def told(msg: bytes) -> dict[tracelog.Output, Kept]:
-    """The outputs of a CLI that did not run: the shim's message on
-    stderr."""
-    return {"stdout": Kept(), "stderr": Kept(msg)}
+    def end(self, ran: Ran) -> None:
+        """Its end, written aside, renamed in last: the record whole."""
+        if self.dir is None:
+            return
+        values: dict[str, object] = {"status": ran.status,
+                                     "ts_end": ran.ended}
+        if ran.refused:
+            values["refused"] = 1
+        cut = [k for k, v in ran.outputs.items() if v.cut]
+        if cut:
+            values["cut"] = " ".join(cut)
+        aside = os.path.join(self.dir, "." + tracelog.END)
+        try:
+            put(aside, fields(**values))
+            os.rename(aside, os.path.join(self.dir, tracelog.END))
+        except OSError:
+            pass
 
 
 # --- fds ---
@@ -295,7 +352,7 @@ class Output:
     def __init__(self, fd: int):
         self.fd = fd  # the shim's: the stream's destination
         self.r, self.w = os.pipe()  # the CLI writes w
-        self.kept = Kept()
+        self.kept = Kept()  # Outputs.keep's
         self.open = True
 
     def started(self) -> None:
@@ -338,22 +395,19 @@ class Outputs:
         else:
             self.by_fd = {fd: Output(fd) for fd in fds}
         self.all = list(dict.fromkeys(self.by_fd.values()))
+        # the record's streams — a closed one's empty — and stderr's
+        self.streams = ["merged"] if self.merged else ["stdout", "stderr"]
+        self.err = self.streams[-1]
 
     def child_fd(self, fd: int) -> int | None:
         """The CLI's fd 1 or 2; None: closed, as the caller's."""
         o = self.by_fd.get(fd)
         return o.w if o else None
 
-    def kept(self) -> dict[tracelog.Output, Kept]:
-        """What the CLI wrote, by stream: stdout and stderr — a closed one
-        empty — or merged."""
-        if self.merged:
-            return {"merged": self.by_fd[1].kept}
-        return {"stdout": self.of(1), "stderr": self.of(2)}
-
-    def of(self, fd: int) -> Kept:
-        o = self.by_fd.get(fd)
-        return o.kept if o else Kept()
+    def keep(self, kept: dict[str, Kept]) -> None:
+        """Each Output's bytes into its stream's Kept."""
+        for fd, o in self.by_fd.items():
+            o.kept = kept[self.streams[0] if fd == 1 else self.err]
 
 
 def handoff(outputs: Iterable[Output]) -> None:
@@ -365,6 +419,8 @@ def handoff(outputs: Iterable[Output]) -> None:
         for o in live:
             o.close()
         return
+    for o in live:  # past the record's end
+        o.kept.stop()
     # the forwarder holds nothing else: another fd held open would keep its
     # pipe from EOF, a reader's or a writer's
     keep = {o.r for o in live} | {o.fd for o in live}
@@ -489,12 +545,21 @@ class Child:
         return self.p.returncode
 
 
-def run(real: str, argv: list[str], shut: Collection[int]) -> Ran:
-    """Run the CLI, its output streamed through until it exits. `shut`: std
-    fds closed — the CLI's too, nothing recorded."""
+def run(real: str, argv: list[str], shut: Collection[int],
+        record: Record) -> Ran:
+    """Run the CLI, its output streamed through until it exits, recorded
+    from just before its start; one that can't start: as its shell would
+    say. `shut`: std fds closed — the CLI's too."""
     outputs = Outputs(shut)
+    kept = record.start(outputs.streams)
+    outputs.keep(kept)
     try:
         child = Child(real, argv, outputs.child_fd(1), outputs.child_fd(2))
+    except NotRun as e:
+        msg = f"{argv[0]}: {e.why}\n".encode()
+        emit(2, msg)
+        kept[outputs.err].add(msg)
+        return Ran(e.status, kept, time.time())
     finally:
         for o in outputs.all:
             o.started()
@@ -503,6 +568,7 @@ def run(real: str, argv: list[str], shut: Collection[int]) -> Ran:
         if child.pidfd is not None:
             poller.watch(child.pidfd)
         poller.wait(None if child.pidfd is not None else POLL_S)
+    ended = time.time()
 
     end = time.monotonic() + DRAIN_S
     while time.monotonic() < end:
@@ -510,24 +576,16 @@ def run(real: str, argv: list[str], shut: Collection[int]) -> Ran:
         if not (poller.handlers and poller.wait(QUIET_S)):
             break
     handoff(outputs.all)
-    return Ran(child.status, outputs.kept())
+    return Ran(child.status, kept, ended)
 
 
-def attempt(real: str, argv: list[str], shut: Collection[int]) -> Ran:
-    """run(); a CLI that could not start: as its shell would say."""
-    try:
-        return run(real, argv, shut)
-    except NotRun as e:
-        msg = f"{argv[0]}: {e.why}\n".encode()
-        emit(2, msg)
-        return Ran(e.status, told(msg))
-
-
-def refusal(name: str, cap: int) -> Ran:
+def refusal(name: str, cap: int, record: Record) -> Ran:
     """Past the budget: not run, the caller told."""
     msg = f"{name}: {tracelog.exhausted(cap)}\n".encode()
     emit(2, msg)
-    return Ran(NOT_FOUND, told(msg), refused=True)
+    kept = record.start(["stdout", "stderr"])
+    kept["stderr"].add(msg)
+    return Ran(NOT_FOUND, kept, time.time(), refused=True)
 
 
 def die_by(sig: int) -> NoReturn:
@@ -552,21 +610,15 @@ def main() -> int:
     shut = [fd for fd in (0, 1, 2) if is_closed(fd)]
     hold(shut)
     name = env.get("VIVI_NAME") or os.path.basename(sys.argv[0])
-    real, trace = env["VIVI_REAL_BIN"], env["VIVI_TRACE_FILE"]
+    real, trace_dir = env["VIVI_REAL_BIN"], env["VIVI_TRACE_DIR"]
     cap = int(env.get("VIVI_MAX_INVOCATIONS") or 0)
     argv = [name, *sys.argv[1:]]
-    caller = caller_of(argv)
-    note = None
-    if tracelog.reserve(trace, name, cap):
-        started: tracelog.Started = {"ts": time.time(), **caller, **stdin}
-        note = tracelog.underway(trace, started)
-        ran = attempt(real, argv, shut)
+    record = Record(trace_dir, argv, stdin)
+    if tracelog.reserve(tracelog.count_file(trace_dir, name), cap):
+        ran = run(real, argv, shut, record)
     else:
-        started = {"ts": time.time(), **caller, **stdin}
-        ran = refusal(name, cap)
-    tracelog.append(trace, invocation(started, ran))
-    if note:
-        note.unlink()
+        ran = refusal(name, cap, record)
+    record.end(ran)
     if ran.status < 0:
         die_by(-ran.status)
     return ran.status

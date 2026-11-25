@@ -57,6 +57,7 @@ def main() -> NoReturn:
     p.add_argument("server", nargs="+")
     args = p.parse_args()
     lock = threading.Lock()
+    count = f"{args.trace}.{args.name}.count"  # the budget's
 
     def log(direction: Direction, msg: Any, refused: bool = False) -> None:
         record: tracelog.Message = {"ts": time.time(), "server": args.name,
@@ -88,8 +89,7 @@ def main() -> NoReturn:
                     continue
                 msg = parse(line)
                 if tracelog.is_tool_call(msg) \
-                        and not tracelog.reserve(args.trace, args.name,
-                                                 args.cap):
+                        and not tracelog.reserve(count, args.cap):
                     reply = refusal(msg, args.cap)
                     log(C2S, msg, refused=True)
                     log(S2C, reply, refused=True)
