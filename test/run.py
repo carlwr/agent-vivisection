@@ -3,9 +3,9 @@
 shim — as the CLI's caller would see it: stdin, signals, argv[0], env —
 mcp-proxy, an MCP server's exit, its death with the proxy's, budgets under
 concurrency, revoke, --no-tools, timeout, interrupted turns, redaction,
-credential alternatives, the egress filter, work-dir seeds and copy-out in
-real containers, and checks every trace record against its schema. Needs
-docker and the base image; about a minute.
+credential alternatives, the egress filter, work-dir seeds and copy-out,
+variant builds in real containers, and checks every trace record against its
+schema. Needs docker and the base image; a few minutes.
 
 Usage: run.py [--keep DIR]   (keeps the session dirs, e.g. for a look)
 """
@@ -218,6 +218,7 @@ def main(tmp):
           "run: start, turn, stop")
 
     image_tools(tmp, base, turn)
+    variants(tmp, base, turn)
     shim_fidelity(tmp, base, turn)
     interrupts(tmp, base, turn)
     mcp_exit(tmp, base, turn)
@@ -277,6 +278,37 @@ def image_tools(tmp, base, turn):
           and "kill (builtin kill)" in r.stderr,
           "start refuses: tools the AUT's shell has builtins of")
     rig("stop", tmp / "neg-builtin")
+
+
+def variants(tmp, base, turn):
+    """rig build --variant: --hide moves commands off PATH, the rig's
+    python kept — the shim still traces; --remove deletes them."""
+    name = f"selftest-{os.getpid()}"
+    r = rig("build", "--variant", name, "--hide", "python3*",
+            "--remove", "base64")
+    check(r.returncode == 0, "build: a variant, python3 hidden, base64 gone")
+    if r.returncode:
+        return
+    s = SessionDir(tmp / "s12")
+    try:
+        r = rig("start", s.path, *base, "--variant", name,
+                "--tool", f"tool={T / 'tool'}")
+        check(r.returncode == 0, "start: on the variant")
+        if r.returncode:
+            return
+        t = turn(s, r"""
+            print(sh("command -v python3 python3.13 base64; echo rc=$?"))
+            print(sh("test -x /opt/rig/hidden/python3 && echo hidden"))
+            print(sh("ls /opt/rig/hidden | grep -c base64"))
+            print(sh("tool 0 x"))
+        """)
+        check(t.final.split() == ["rc=1", "hidden", "0", "0", "x"]
+              and [x["argv"] for x in t.trace] == [["tool", "0", "x"]],
+              "variant: python3 hidden, base64 removed, the tool traced")
+    finally:
+        rig("stop", s.path)
+        subprocess.run(["docker", "rmi", "-f", f"aut-rig:{name}"],
+                       capture_output=True)
 
 
 def shim_fidelity(tmp, base, turn):
