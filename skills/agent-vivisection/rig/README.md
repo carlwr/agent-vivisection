@@ -16,7 +16,7 @@ Knows sessions, turns, tools, runners. Knows nothing of what a session is for.
 Commands and options: `rig --help`, `rig COMMAND --help`.
 
 ```sh
-rig build                        # once; --refresh: newest agent CLIs
+rig build                        # once: the image, the shim's compiler; --refresh: newest agent CLIs
 
 # one-shot
 ANTHROPIC_API_KEY=$key rig run "$s" --runner claude --model haiku \
@@ -69,14 +69,11 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - the image, its prompt, its tools on PATH, its work dir's seeds — nothing else from the host: no bind mounts; files are copied in and out, so session dirs work wherever the engine's shared folders end
 - a fresh `HOME` per session: no config, memory or history crosses sessions
 - the network — HTTPS to its runner's API hosts only: Network, below
-- the trace mechanics, if it looks: a tool's PATH entry is a wrapper naming the shim and the real binary; running that binary directly bypasses the trace (check transcripts); its looking flagged: `turn.json` `.probe_aware`
-  - an image command traced in place keeps its own path: called by it, the wrapper is bypassed
-  - shell functions or aliases its agent CLI defines come before PATH: one under a tool's name bypasses the wrapper — `type -a` shows it, `which` misses it (seen: claude — its README)
-  - a builtin of a tool's name, or a PATH entry before the wrapper's: `rig start` refuses the tool
-- a CLI run through the shim as without it, but for what `lib/shim.py`'s docstring lists — and the wrapper's, its `sh`'s:
-  - a cwd removed while in it: a warning on stderr (`getcwd() failed`)
-  - SIGCHLD: at its default, a caller's ignoring it lost
-  - PWD: the cwd's path — set if missing, corrected if stale
+- the trace mechanics, if it looks: a tool's PATH entry is the shim, a binary under the tool's name; its config, under `/opt/rig`, names the real binary; running that binary directly bypasses the trace (check transcripts); its looking flagged: `turn.json` `.probe_aware`
+  - an image command traced in place keeps its own path: called by it, the shim is bypassed
+  - shell functions or aliases its agent CLI defines come before PATH: one under a tool's name bypasses the shim — `type -a` shows it, `which` misses it (seen: claude — its README)
+  - a builtin of a tool's name, or a PATH entry before the shim's: `rig start` refuses the tool
+- a CLI run through the shim as without it, but for what `shim.c`'s header lists
 - MCP servers through its agent CLI only — launched via `lib/mcp-proxy.py`, binaries off PATH
 - its runner's credentials — the agent CLI runs as the AUT's user (redaction: Usage, above)
 
@@ -131,4 +128,5 @@ rig start "$s" --variant zsh ...
 ## Image
 
 - `image/Dockerfile`; agent CLI versions are build args, default latest
-- `session.json` `.image_id`, `.runner_version`, `.rig_revision`: pin those when comparing runs
+- the shim: `shim.c`, built at `rig start` by the Dockerfile's builder stage — its own image, made by `rig build` — and cached by source, flags and builder in `~/.cache/agent-vivisection` (`$XDG_CACHE_HOME`)
+- `session.json` `.image_id`, `.runner_version`, `.rig_revision`, `.shim_sha256`: pin those when comparing runs

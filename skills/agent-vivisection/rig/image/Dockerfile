@@ -1,6 +1,6 @@
-# AUT image: agent CLIs plus the trace shim's runtime. Tools under test, the
-# shim and runner adapters are copied in per session, never baked: an image
-# serves any target, and edits need no rebuild.
+# AUT image: agent CLIs plus the rig's runtime. Tools under test, the shim
+# and runner adapters are copied in per session, never baked: an image serves
+# any target, and edits need no rebuild.
 
 ARG DEBIAN=debian:trixie-slim
 
@@ -12,8 +12,8 @@ RUN apt-get update \
 
 FROM $DEBIAN
 
-# python3: the rig's shim, proxy and adapters; procps: for agent CLIs. Nothing
-# else for the AUT: what it finds is a variant's choice.
+# python3: the rig's MCP proxy, egress filter, adapters; procps: for agent
+# CLIs. Nothing else for the AUT: what it finds is a variant's choice.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl procps python3 \
  && rm -rf /var/lib/apt/lists/*

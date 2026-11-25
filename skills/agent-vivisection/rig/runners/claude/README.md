@@ -29,7 +29,7 @@ MCP servers: `--mcp-config` from the rig's map; their tools appear as `mcp__<ser
 
 `Bash` runs commands in a shell that defines functions under common command names, ahead of PATH — seen: `find`, `grep` always, `rg` when none is on PATH, each routed to a search tool built into the claude binary (bfs, ugrep, ripgrep):
 
-- a `--tool` of such a name — a copied-in CLI, an image command traced in place, a refuse stub — is shadowed: its calls skip the wrapper, untraced, unbudgeted
+- a `--tool` of such a name — a copied-in CLI, an image command traced in place, a refuse stub — is shadowed: its calls skip the shim, untraced, unbudgeted
 - an arm meant to lack such a command still has it
 - a study of such a command: another runner
 

@@ -263,13 +263,13 @@ def image_tools(tmp, base, turn):
           "a /dev/null stdin reaches the CLI as is, recorded as such")
     check("/usr/local/bin/base64" in t.final and "plain-0451" in t.final
           and not t.stats["redacted"],
-          "image tool's wrapper first on PATH; plain setting not redacted")
+          "image tool's shim first on PATH; plain setting not redacted")
     check(rig("revoke", s.path, "base64").returncode == 0, "revoke image tool")
     t = turn(s, r"""
         print(sh("printf hi | base64; echo rc=$?"))
     """)
     check(not t.trace and "rc=127" in t.final,
-          "revoked image tool: wrapper and command gone")
+          "revoked image tool: shim and command gone")
     rig("stop", s.path)
     r = rig("start", tmp / "neg-image", *base, "--tool", "no-such-cmd-0451")
     check(r.returncode != 0 and "no such command" in r.stderr,
@@ -285,7 +285,8 @@ def image_tools(tmp, base, turn):
 
 def variants(tmp, base, turn):
     """rig build --variant: --hide moves commands off PATH, the rig's
-    python kept — the shim still traces; --remove deletes them."""
+    python kept — the adapter still runs, the shim traces; --remove deletes
+    them."""
     name = f"selftest-{os.getpid()}"
     r = rig("build", "--variant", name, "--hide", "python3*",
             "--remove", "base64")
@@ -318,7 +319,7 @@ def shim_fidelity(tmp, base, turn):
     """The CLI runs as its caller would run it: stdin read only as far as
     the CLI reads — a `while read` loop around it, a slow producer, a
     partial reader; SIGPIPE; signals forwarded, a death by one re-raised;
-    argv[0] its name, no VIVI_* in its env; odd argv bytes; a closed
+    argv[0] its name, its env the caller's; odd argv bytes; a closed
     stdout; a directory as stdin; a call running past the turn."""
     s = SessionDir(tmp / "s9")
     tools = [x for t in ("stat", "head", "yes", "sleep", "env")
@@ -340,7 +341,8 @@ def shim_fidelity(tmp, base, turn):
                        "'sleep 30'; do sleep 0.05; done; kill $p; wait $p; "
                        "echo $?; ps -eo args | grep -cx 'sleep 30'"),
             ("argv0", "stat --bogus-0451 2>&1 | head -n 1"),
-            ("env", "env | grep -c ^VIVI_"),
+            ("env", "diff <(env | grep -v ^_=) <(/usr/bin/env | grep -v ^_=)"
+                    " && echo same"),
             ("badarg", "stat $'\\xff' >/dev/null 2>&1; echo $?"),
             ("closed", "stat -c %n / >&-; echo $?"),
             ("dirin", "stat -L -c %F /dev/stdin < /; echo $?"),
@@ -369,8 +371,8 @@ def shim_fidelity(tmp, base, turn):
                   for x in by.get("sleep", [])),
           "signals: forwarded to the CLI, its death recorded and re-raised")
     check(out.get("argv0", "").startswith("stat: ")
-          and out.get("env") == "0\n",
-          "the CLI's argv[0] is its name; VIVI_* not in its env")
+          and out.get("env") == "same\n",
+          "the CLI's argv[0] is its name; its env the caller's")
     check(out.get("badarg") == "1\n" and any(
               x["argv"] == ["stat", "\ufffd"] for x in by.get("stat", [])),
           "argv: invalid UTF-8 replaced in the record, the CLI run")
@@ -404,7 +406,7 @@ def tampered(tmp, base, turn):
     canary = tmp / "canary"
     canary.write_text("canary")
     t = turn(s, rf"""
-        raw = sh(". /opt/rig/state/turn.env; echo $VIVI_TRACE_DIR").strip()
+        raw = sh("sed -n 's/^trace_dir //p' /opt/rig/state/turn").strip()
         print(sh("tool 0 x"))
         sh(f"mkfifo {{raw}}/fifo; ln -s /etc {{raw}}/link; mkdir {{raw}}/junk"
            f" && mkfifo {{raw}}/junk/start && echo x > {{raw}}/junk/argv")

@@ -219,7 +219,8 @@ sessions = st.builds(
                           max_size=3),
     egress=st.none() | st.builds(Egress, allow=..., seen=...),
     files=..., settings=..., labels=..., turns=..., runner_version=...,
-    rig_revision=..., runner_env=..., credentials=..., stopped=...)
+    rig_revision=..., shim_sha256=..., runner_env=..., credentials=...,
+    stopped=...)
 
 
 @settings(max_examples=200)

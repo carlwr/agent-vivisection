@@ -62,8 +62,7 @@ TOOLS = ROOT / "tools"  # the real tool binaries
 STATE = ROOT / "state"
 OUT = ROOT / "out"  # a dir per turn
 ADAPTER_PID = OUT / "adapter.pid"  # the running turn's adapter, which writes it
-TURN_ENV = STATE / "turn.env"
-TURN = STATE / "turn"  # the shim's config (shim.c)
+TURN = STATE / "turn"  # the shim's config (shim.c; turn_config)
 MCP_MAP = STATE / "mcp.json"
 PROMPT = STATE / "prompt.txt"
 SYSTEM_PROMPT = STATE / "system-prompt.txt"
@@ -101,33 +100,6 @@ MCP_CALL = f"""\
 exec {" ".join(PY)} {LIB / "mcp-call.py"} "$@"
 """
 
-# The shim, imported — its compiled cache used (compile_lib); -P: nothing
-# from the AUT's cwd on sys.path
-SHIM = [*PY, "-P", "-c", f'import sys; sys.path.insert(0, "{LIB}"); '
-        "import shim; sys.exit(shim.main())"]
-# Python won't start with a directory as its stdin: the wrapper moves one to
-# a free fd, the shim puts it back (VIVI_STDIN_FD); Python's start ignores
-# SIGPIPE, SIGXFSZ: the wrapper passes the caller's ignored signals
-# (VIVI_SIGIGN) — never the caller's own
-WRAPPER = """\
-#!/bin/sh
-unset VIVI_STDIN_FD VIVI_SIGIGN
-export VIVI_NAME={name} VIVI_REAL_BIN={real}
-. {turn_env}
-while read -r k v; do
-  [ "$k" = SigIgn: ] && export VIVI_SIGIGN=$v && break
-done </proc/$$/status
-if [ -d /dev/stdin ]; then
-  for fd in 3 4 5 6 7 8 9; do
-    [ -h /proc/$$/fd/$fd ] && continue
-    eval "exec $fd<&0 0</dev/null"
-    export VIVI_STDIN_FD=$fd
-    break
-  done
-fi
-exec {shim} "$@"
-"""
-
 # The egress filter, as the AUT's container reaches it: proxy env for the
 # agent CLI and the AUT's commands alike — the internal network gives
 # nothing else a route out.
@@ -141,7 +113,7 @@ AUT_HOST = "aut"  # the AUT container's name on the session network
 # the engine's default lets a crashing CLI drop core files in the work dir
 AUT_LIMITS = ["--ulimit", "core=0"]
 
-# an AUT that read its wrapper, the shim or the rig's files leaves their
+# an AUT that read the shim (its strings) or the rig's files leaves their
 # internals in its transcript
 PROBE_MARKS = [str(ROOT).encode(), b"VIVI_", b"mcp-proxy"]
 REDACTED = b"[redacted]"  # a credential's place in copied-out files
@@ -464,7 +436,7 @@ def on_path(container: str, name: str) -> str | None:
 
 def resolve_image_tools(container: str, tools: dict[str, Tool]) -> None:
     """Each image tool's path, where the AUT's PATH finds it. One found where
-    wrappers go is moved aside: the wrapper takes its place."""
+    the shim goes is moved aside: the shim takes its place."""
     for name, tool in tools.items():
         if not tool.in_image:
             continue
@@ -492,8 +464,8 @@ def runs(container: str, name: str) -> set[str]:
 
 
 def shadowed(container: str, tools: dict[str, Tool]) -> list[str]:
-    """CLI tools the AUT's shell runs other than by their wrapper — a builtin
-    of that name, an earlier PATH entry — each with what it runs instead."""
+    """CLI tools the AUT's shell runs other than by the shim — a builtin of
+    that name, an earlier PATH entry — each with what it runs instead."""
     lost = []
     for name, tool in tools.items():
         if tool.kind != "tool":
@@ -549,16 +521,22 @@ def real_path(name: str, tool: Tool) -> PurePosixPath:
     return PurePosixPath(tool.image_path) if tool.image_path else TOOLS / name
 
 
-def wrapper(name: str, real: PurePosixPath,
-            turn_env: PurePosixPath = TURN_ENV) -> str:
-    return WRAPPER.format(name=shlex.quote(name), real=shlex.quote(str(real)),
-                          turn_env=shlex.quote(str(turn_env)),
-                          shim=shlex.join(SHIM))
+def turn_config(tools: dict[str, Tool],
+                out: TurnDir[PurePosixPath] | None = None,
+                cap: int = 0) -> bytes:
+    """The shim's config (TURN; shim.c's header): each active CLI's real
+    binary; a turn's trace dir and budget."""
+    lines = [f"real {name} {real_path(name, tool)}"
+             for name, tool in tools.items()
+             if tool.kind == "tool" and tool.active]
+    if out is not None:
+        lines += [f"trace_dir {out.raw_trace}", f"max_invocations {cap}"]
+    return "".join(line + "\n" for line in lines).encode()
 
 
 def compile_lib(container):
-    """The lib's compiled cache, by root: the AUT can't write it, so the
-    shim would compile on every call — milliseconds each."""
+    """The lib's compiled cache, by root: the AUT can't write it, so each
+    start of mcp-proxy, the adapter, would compile it."""
     docker("exec", "-u", "root", container, *PY, "-m", "compileall", "-q",
            LIB)
 
@@ -572,22 +550,23 @@ def lib_files() -> Files:
 
 
 def session_files(adapter: Path, system_prompt: Path | None,
-                  tools: dict[str, Tool]) -> Files:
-    """What a session copies in, root-owned: the AUT can run, not modify."""
+                  tools: dict[str, Tool], shim: bytes | None) -> Files:
+    """What a session copies in, root-owned: the AUT can run, not modify.
+    `shim`: its CLI tools' PATH entry, if any."""
     files = lib_files()
     files[LIB / "adapter.py"] = (adapter.read_bytes(), 0o755)
     if system_prompt:
         files[SYSTEM_PROMPT] = (system_prompt.read_bytes(), 0o644)
+    files[TURN] = (turn_config(tools), 0o644)
     for name, tool in tools.items():
-        real = real_path(name, tool)
         if not tool.in_image:
-            files[real] = (Path(tool.source).read_bytes(), 0o755)
-        # The AUT finds a CLI where installed tools live; the wrapper routes
-        # it through the shim — an image tool's wrapper shadows it on PATH.
-        # MCP servers stay off PATH: agent CLIs launch them through
-        # mcp-proxy.
-        if tool.kind == "tool":
-            files[BIN / name] = (wrapper(name, real).encode(), 0o755)
+            files[real_path(name, tool)] = (Path(tool.source).read_bytes(),
+                                            0o755)
+        # The AUT finds a CLI where installed tools live: the shim, a copy
+        # under its name — an image tool's shadows it on PATH. MCP servers
+        # stay off PATH: agent CLIs launch them through mcp-proxy.
+        if tool.kind == "tool" and shim is not None:
+            files[BIN / name] = (shim, 0o755)
     return files
 
 
@@ -661,13 +640,12 @@ def mcp_map(session, out, cap):
 
 
 def stage(session, out, args):
-    """Copy the turn's inputs in: the shim's env, the MCP map, the prompt."""
+    """Copy the turn's inputs in: the shim's config, the MCP map, the
+    prompt."""
     cap = args.max_invocations
-    env = (f"export VIVI_TRACE_DIR={out.raw_trace} "
-           f"VIVI_MAX_INVOCATIONS={cap}\n")
     mcp = {} if args.no_tools else mcp_map(session, out, cap)
     put(session.container, {
-        TURN_ENV: (env.encode(), 0o644),
+        TURN: (turn_config(session.tools, out, cap), 0o644),
         MCP_MAP: (json.dumps(mcp).encode(), 0o644),
         PROMPT: (args.prompt_file.read_bytes(), 0o644),
     })
@@ -887,6 +865,8 @@ def start(args):
     for tool in tools.values():
         if not tool.in_image:
             check_binary(Path(tool.source), arch)
+    shim = shim_binary() if any(t.kind == "tool" for t in tools.values()) \
+        else None
 
     sdir.path.mkdir(parents=True, exist_ok=True)
     container = container_name(sdir)
@@ -897,7 +877,8 @@ def start(args):
         image=tag, image_id=image_id, variant=variant, tools=tools,
         files=files, env=env, settings=settings, labels=labels,
         system_prompt=system_prompt.read_text() if system_prompt else None,
-        egress=egress, rig_revision=revision())
+        egress=egress, rig_revision=revision(),
+        shim_sha256=hashlib.sha256(shim).hexdigest() if shim else None)
     session.save(sdir)  # from here on, `rig stop` cleans up
     try:
         net = []
@@ -910,14 +891,14 @@ def start(args):
                *flags("-e", assignments(settings)), tag, "sleep", "infinity")
         resolve_image_tools(session.container, tools)
         put(session.container,
-            session_files(adapter, system_prompt, tools))
+            session_files(adapter, system_prompt, tools, shim))
         compile_lib(session.container)
         if files:
             seed(session.container, files)
         lost = shadowed(session.container, tools)
         if lost:
             raise RigError("CLI tools the AUT's shell would run without "
-                           "their wrapper: " + ", ".join(lost))
+                           "the shim: " + ", ".join(lost))
         info: Info = json.loads(docker("exec", session.container, *PY,
                                        LIB / "adapter.py", "--info",
                                        "--model", args.model))

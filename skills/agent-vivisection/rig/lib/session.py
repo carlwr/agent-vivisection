@@ -186,6 +186,9 @@ class Session:
     # the rig checkout's `git describe --always --dirty`, a dirty tree's diff
     # hash appended; None: not a git checkout
     rig_revision: str | None = None
+    # the shim's sha256, its CLI tools' PATH entry; None: no CLI tool, or a
+    # session that predates the field
+    shim_sha256: str | None = None
     # its credentials, as declared (--info's)
     runner_env: list[Credential] = field(default_factory=list)
     # the names forwarded, alternatives resolved on the first turn
@@ -227,7 +230,7 @@ class TurnStats:
     # killed outright, or running past the turn (trace: `unfinished`)
     unfinished: int
     # transcript lines naming rig internals: the AUT looked behind its tools
-    # (read a wrapper, the shim, rig files); a heuristic — `ls /opt` alone
+    # (read the shim, rig files); a heuristic — `ls /opt` alone
     # goes unflagged
     probe_aware: int
     redacted: list[str]  # files a credential value was scrubbed from
