@@ -310,6 +310,11 @@ class Mcp:
                  if c.get("type") == "text"]
         return ("ERROR: " if r.get("isError") else "") + "\n".join(texts)
 
-    def close(self):
+    def close(self) -> None:
+        """Close its stdin; kill it if it has not exited 5s on."""
         self.stdin.close()
-        self.proc.wait(timeout=5)
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
