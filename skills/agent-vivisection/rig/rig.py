@@ -94,12 +94,17 @@ exec {" ".join(PY)} {LIB / "mcp-call.py"} "$@"
 SHIM = [*PY, "-P", "-c", f'import sys; sys.path.insert(0, "{LIB}"); '
         "import shim; sys.exit(shim.main())"]
 # Python won't start with a directory as its stdin: the wrapper moves one to
-# a free fd, the shim puts it back (VIVI_STDIN_FD) — never the caller's own
+# a free fd, the shim puts it back (VIVI_STDIN_FD); Python's start ignores
+# SIGPIPE, SIGXFSZ: the wrapper passes the caller's ignored signals
+# (VIVI_SIGIGN) — never the caller's own
 WRAPPER = """\
 #!/bin/sh
-unset VIVI_STDIN_FD
+unset VIVI_STDIN_FD VIVI_SIGIGN
 export VIVI_NAME={name} VIVI_REAL_BIN={real}
 . {turn_env}
+while read -r k v; do
+  [ "$k" = SigIgn: ] && export VIVI_SIGIGN=$v && break
+done </proc/$$/status
 if [ -d /dev/stdin ]; then
   for fd in 3 4 5 6 7 8 9; do
     [ -h /proc/$$/fd/$fd ] && continue

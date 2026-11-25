@@ -16,6 +16,9 @@ Env — VIVI_* reach neither the CLI nor its children:
                         invoked name)
   VIVI_STDIN_FD         where a wrapper moved fd 0, put back first:
                         Python won't start with a directory as its stdin
+  VIVI_SIGIGN           the caller's ignored signals, as /proc's SigIgn: a
+                        wrapper's, read before Python's start ignores
+                        SIGPIPE and SIGXFSZ
 
 The CLI runs as its caller would run it — fds, env, argv[0], exit status,
 death by a signal, signals it ignores — but for:
@@ -30,7 +33,7 @@ death by a signal, signals it ignores — but for:
 - the shim killed by a signal it doesn't forward (SIGKILL): the CLI
   SIGKILLed with it, its end unrecorded — unfinished
 - SIGPIPE and SIGXFSZ: at their defaults, a caller's ignoring them lost
-  (Python's subprocess resets them)
+  — unless a wrapper passes it (VIVI_SIGIGN)
 - children it leaves holding stdout or stderr: passed through after its
   exit, unrecorded (handoff)
 - a script: the kernel hands its interpreter the real path, its $0
@@ -466,10 +469,24 @@ def environ() -> dict[bytes, bytes]:
     return env
 
 
+def caller_ignores(sigign: str | None) -> Collection[int]:
+    """The signals the caller ignores, of those the CLI gets ignored: the
+    forwarded, SIGCHLD — SIGPIPE and SIGXFSZ by VIVI_SIGIGN's mask, Python's
+    start ignoring them."""
+    try:
+        mask = int(sigign or "0", 16)
+    except ValueError:
+        mask = 0
+    return {sig for sig in (*FORWARDED, signal.SIGCHLD)
+            if signal.getsignal(sig) is signal.SIG_IGN} \
+        | {sig for sig in (signal.SIGPIPE, signal.SIGXFSZ)
+           if mask >> (sig - 1) & 1}
+
+
 def handed(ignored: Collection[int]) -> Callable[[], None]:
     """The CLI's setup, in its process before exec: the signals its caller
-    ignores, ignored again — the shim catches them, to forward; and its
-    death with the shim's, by SIGKILL too."""
+    ignores, ignored again — the shim catches them, to forward, or Python
+    reset them; and its death with the shim's, by SIGKILL too."""
     dies = proc.dies_with_parent()
 
     def setup() -> None:
@@ -486,10 +503,8 @@ class Child:
     it."""
 
     def __init__(self, real: str, argv: list[str], stdout: int | None,
-                 stderr: int | None):
+                 stderr: int | None, ignored: Collection[int]):
         self.held: list[int] | None = []  # None once the CLI runs
-        ignored = {sig for sig in (*FORWARDED, signal.SIGCHLD)
-                   if signal.getsignal(sig) is signal.SIG_IGN}
         # SIGCHLD ignored, the kernel would reap the CLI, its status lost:
         # the shim's at its default — the CLI's, ignored still
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
@@ -546,15 +561,17 @@ class Child:
 
 
 def run(real: str, argv: list[str], shut: Collection[int],
-        record: Record) -> Ran:
+        ignored: Collection[int], record: Record) -> Ran:
     """Run the CLI, its output streamed through until it exits, recorded
     from just before its start; one that can't start: as its shell would
-    say. `shut`: std fds closed — the CLI's too."""
+    say. `shut`: std fds closed — the CLI's too; `ignored`: signals ignored
+    — the CLI's too (caller_ignores)."""
     outputs = Outputs(shut)
     kept = record.start(outputs.streams)
     outputs.keep(kept)
     try:
-        child = Child(real, argv, outputs.child_fd(1), outputs.child_fd(2))
+        child = Child(real, argv, outputs.child_fd(1), outputs.child_fd(2),
+                      ignored)
     except NotRun as e:
         msg = f"{argv[0]}: {e.why}\n".encode()
         emit(2, msg)
@@ -609,6 +626,7 @@ def main() -> int:
     env = os.environ
     stdin_back(env.get("VIVI_STDIN_FD"))
     stdin = stdin_of()  # before hold(): a closed fd 0 held is /dev/null
+    ignored = caller_ignores(env.get("VIVI_SIGIGN"))
     shut = [fd for fd in (0, 1, 2) if is_closed(fd)]
     hold(shut)
     name = env.get("VIVI_NAME") or os.path.basename(sys.argv[0])
@@ -617,7 +635,7 @@ def main() -> int:
     argv = [name, *sys.argv[1:]]
     record = Record(trace_dir, argv, stdin)
     if tracelog.reserve(tracelog.count_file(trace_dir, name), cap):
-        ran = run(real, argv, shut, record)
+        ran = run(real, argv, shut, ignored, record)
     else:
         ran = refusal(name, cap, record)
     record.end(ran)

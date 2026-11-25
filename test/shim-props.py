@@ -731,7 +731,8 @@ def observe(sc: Scenario, tmp: Path, shimmed: bool) -> dict[str, Any]:
         Path(WRAPPED["turn_env"]).write_text(
             f"export VIVI_TRACE_DIR={shlex.quote(str(trace))}\n")
         exe = str(CLI_DIR / "wrap/cli")
-        env["VIVI_STDIN_FD"] = str(EXTRA_FD)  # the caller's own: dropped
+        # the caller's own: dropped
+        env |= {"VIVI_STDIN_FD": str(EXTRA_FD), "VIVI_SIGIGN": "f" * 16}
     elif shimmed:
         argv, exe = [*SHIM, *args], None
         env |= {"VIVI_REAL_BIN": str(REAL), "VIVI_TRACE_DIR": str(trace),
@@ -821,9 +822,9 @@ DEVIATIONS = [
               ("status", "out.", "stdin.rest", "cli.read"), write_error),
     Deviation("SIGPIPE and SIGXFSZ",
               ("cli.sigign.SIGPIPE", "cli.sigign.SIGXFSZ"),
-              lambda sc, d, s: s is None),
+              lambda sc, d, s: not sc.wrapped and s is None),
     Deviation("SIGPIPE and SIGXFSZ", ("status", "out.2"),
-              lambda sc, d, s: sc.cli == "yes"
+              lambda sc, d, s: not sc.wrapped and sc.cli == "yes"
               and signal.SIGPIPE in sc.ignored - sc.blocked),
     Deviation("a script", ("cli.argv",), lambda sc, d, s: d[1:] == s[1:]),
     Deviation("a script", ("out.",), lambda sc, d, s: sc.cli == "script"
