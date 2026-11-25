@@ -1,26 +1,13 @@
-"""Traces and invocation budgets: written by the shim and mcp-proxy, read by
+"""Traces: written by mcp-proxy, assembled from the shim's raw ones; read by
 the rig and summarize. Records: trace.schema.json (Invocation),
 mcp-trace.schema.json (Message) — the self-test holds the types to them,
 and typed reads the records.
 
-The shim records raw; the host assembles its records (assemble). A trace
-dir (VIVI_TRACE_DIR) — the AUT's to write, so read as untrusted — holds:
+The shim records raw (rawtrace's layout); the host assembles its records
+(assemble).
 
-  NAME.count        NAME's budget spent: a byte per invocation (reserve)
-  TS-PID/           an invocation, renamed in once its start is written:
-    start             lines `KEY VALUE`: ts, pid, ppid, stdin_kind
-    argv              bytes, each arg NUL-terminated
-    cwd, stdin_path   bytes; stdin_path: a file's or directory's, if known
-    parent_cmd        bytes, its args NUL-separated
-    stdout, stderr    bytes as written, up to KEEP — or merged, in their
-                      place: the shape
-    end               lines, written last, renamed in: status (negative:
-                      killed by that signal), ts_end; refused; cut STREAM...
-
-No end: unfinished. Bytes not UTF-8: the host's to replace.
-
-JSONL and count writers take an exclusive lock on the file: concurrent
-invocations neither tear records nor overspend a budget."""
+A JSONL writer takes an exclusive lock on the file: concurrent ones never
+tear records."""
 import fcntl
 import json
 import math
@@ -40,14 +27,12 @@ from typing import (
     cast,
 )
 
+import rawtrace
+
 Output = Literal["stdout", "stderr", "merged"]  # a record's, by shape
 StdinKind = Literal["closed", "tty", "null", "chardev", "pipe", "socket",
                     "file", "dir", "other"]
-KEEP = 16 << 20  # bytes per stream a record keeps; past them, `truncated`
 FIELD_MAX = 16 << 20  # bytes of a raw field file read: ARG_MAX bounds argv
-# a raw invocation's files (the module doc)
-START, END, ARGV, CWD, PARENT_CMD, STDIN_PATH = (
-    "start", "end", "argv", "cwd", "parent_cmd", "stdin_path")
 STREAMS: tuple[Output, ...] = ("stdout", "stderr", "merged")
 # an MCP message's direction: client to server, back
 Direction = Literal["c2s", "s2c"]
@@ -121,34 +106,6 @@ def line(record: Invocation | Message) -> bytes:
     again, the line still valid."""
     text = json.dumps(record, ensure_ascii=False) + "\n"
     return text.encode("utf-8", "backslashreplace")
-
-
-def count_file(trace_dir: str | Path, name: str) -> str:
-    """Where a trace dir keeps a CLI's budget (the module doc)."""
-    return os.path.join(trace_dir, f"{name}.count")
-
-
-def reserve(count: str | Path, cap: int) -> bool:
-    """Spend one of `cap` invocations (0: unlimited); False once spent.
-    The count is a file, a byte per invocation: deleting it resets the
-    budget; one that can't be written, none."""
-    if cap <= 0:
-        return True
-    try:
-        f = open(count, "ab")
-    except OSError:
-        return True
-    with f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        if f.seek(0, 2) >= cap:
-            return False
-        f.write(b".")
-        return True
-
-
-def exhausted(cap: int) -> str:
-    """The refusal past a budget, as the AUT sees it."""
-    return f"invocation budget exhausted ({cap}/{cap}); refusing"
 
 
 def shell_status(returncode: int) -> int:
@@ -228,12 +185,14 @@ def invocation_dirs(trace_dir: Path) -> list[Path]:
 
 
 def raw_invocation(d: Path) -> dict[str, Any] | None:
-    """A raw invocation's record (the module doc); None if malformed."""
+    """A raw invocation's record (rawtrace's layout); None if
+    malformed."""
     raw = {name: read_raw(d / name, FIELD_MAX) for name in (
-        START, END, ARGV, CWD, PARENT_CMD, STDIN_PATH)}
-    raw |= {name: read_raw(d / name, KEEP + 1) for name in STREAMS}
-    start, argv, cwd, parent = (raw[k] for k in (START, ARGV, CWD,
-                                                  PARENT_CMD))
+        rawtrace.START, rawtrace.END, rawtrace.ARGV, rawtrace.CWD,
+        rawtrace.PARENT_CMD, rawtrace.STDIN_PATH)}
+    raw |= {name: read_raw(d / name, rawtrace.KEEP + 1) for name in STREAMS}
+    start, argv, cwd, parent = (raw[k] for k in (
+        rawtrace.START, rawtrace.ARGV, rawtrace.CWD, rawtrace.PARENT_CMD))
     if start is None or argv is None or cwd is None or parent is None:
         return None
     try:
@@ -245,9 +204,9 @@ def raw_invocation(d: Path) -> dict[str, Any] | None:
             "ppid": int(fields["ppid"]),
             "parent_cmd": text(parent.rstrip(b"\0").replace(b"\0", b" ")),
             "stdin_kind": fields["stdin_kind"]}
-        if (path := raw[STDIN_PATH]) is not None:
+        if (path := raw[rawtrace.STDIN_PATH]) is not None:
             record["stdin_path"] = text(path)
-        if (ending := raw[END]) is None:
+        if (ending := raw[rawtrace.END]) is None:
             return {**record, "unfinished": True}
         end = lines(ending)
         streams = ["merged"] if raw["merged"] is not None \
@@ -255,9 +214,9 @@ def raw_invocation(d: Path) -> dict[str, Any] | None:
         cut = set(end.get("cut", "").split())
         for k in streams:
             data = raw[k] or b""
-            if len(data) > KEEP:
+            if len(data) > rawtrace.KEEP:
                 cut.add(k)
-            record[k] = text(data[:KEEP])
+            record[k] = text(data[:rawtrace.KEEP])
         record["exit"] = shell_status(int(end["status"]))
         record["ts_end"] = finite(end["ts_end"])
     except (KeyError, ValueError):

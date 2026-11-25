@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Trace shim: runs a noninteractive CLI in its caller's place — its stdin
 the caller's, its output streamed through — and records each invocation in
-a trace dir, raw: tracelog's layout, for the host to assemble.
+a trace dir, raw: rawtrace's layout, for the host to assemble.
 
 Install as a symlink under the CLI's name, or exec from a wrapper that sets
 VIVI_NAME.
@@ -61,10 +61,9 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Collection, Iterable
-from typing import NamedTuple, NoReturn
 
 import proc
-import tracelog
+import rawtrace
 
 NOT_FOUND, CANNOT_RUN = 127, 126  # the shell's exit statuses
 CHUNK = 1 << 16
@@ -148,12 +147,12 @@ def started(argv: list[str], stdin: tuple[str, bytes | None],
     caller may be gone, its cwd too."""
     ppid = os.getppid()
     kind, path = stdin
-    files = {tracelog.START: fields(ts=ts, pid=os.getpid(), ppid=ppid,
+    files = {rawtrace.START: fields(ts=ts, pid=os.getpid(), ppid=ppid,
                                     stdin_kind=kind),
-             tracelog.ARGV: b"".join(os.fsencode(a) + b"\0" for a in argv),
-             tracelog.CWD: cwd(), tracelog.PARENT_CMD: parent_cmd(ppid)}
+             rawtrace.ARGV: b"".join(os.fsencode(a) + b"\0" for a in argv),
+             rawtrace.CWD: cwd(), rawtrace.PARENT_CMD: parent_cmd(ppid)}
     if path is not None:
-        files[tracelog.STDIN_PATH] = path
+        files[rawtrace.STDIN_PATH] = path
     return files
 
 
@@ -187,7 +186,7 @@ class Kept:
                 self.cut = True
 
     def add(self, data: bytes) -> None:
-        room = max(tracelog.KEEP - self.n, 0)
+        room = max(rawtrace.KEEP - self.n, 0)
         self.cut |= len(data) > room
         data = data[:room]
         while data and self.fd is not None:
@@ -206,17 +205,19 @@ class Kept:
             self.fd = None
 
 
-class Ran(NamedTuple):
+class Ran:
     """An invocation's outcome."""
 
-    status: int  # the CLI's exit status; negative: killed by that signal
-    outputs: dict[str, Kept]  # what it wrote, by stream (Outputs.streams)
-    ended: float  # epoch seconds
-    refused: bool = False  # past the budget: not run
+    def __init__(self, status: int, outputs: dict[str, Kept], ended: float,
+                 refused: bool = False):
+        self.status = status  # the CLI's exit status; negative: by a signal
+        self.outputs = outputs  # what it wrote, by stream (Outputs.streams)
+        self.ended = ended  # epoch seconds
+        self.refused = refused  # past the budget: not run
 
 
 class Record:
-    """The invocation's raw record in the trace dir — tracelog's layout.
+    """The invocation's raw record in the trace dir — rawtrace's layout.
     Best-effort: a write that fails leaves it unrecorded, the CLI run as
     is."""
 
@@ -259,10 +260,10 @@ class Record:
         cut = [k for k, v in ran.outputs.items() if v.cut]
         if cut:
             values["cut"] = " ".join(cut)
-        aside = os.path.join(self.dir, "." + tracelog.END)
+        aside = os.path.join(self.dir, "." + rawtrace.END)
         try:
             put(aside, fields(**values))
-            os.rename(aside, os.path.join(self.dir, tracelog.END))
+            os.rename(aside, os.path.join(self.dir, rawtrace.END))
         except OSError:
             pass
 
@@ -598,14 +599,14 @@ def run(real: str, argv: list[str], shut: Collection[int],
 
 def refusal(name: str, cap: int, record: Record) -> Ran:
     """Past the budget: not run, the caller told."""
-    msg = f"{name}: {tracelog.exhausted(cap)}\n".encode()
+    msg = f"{name}: {rawtrace.exhausted(cap)}\n".encode()
     emit(2, msg)
     kept = record.start(["stdout", "stderr"])
     kept["stderr"].add(msg)
     return Ran(NOT_FOUND, kept, time.time(), refused=True)
 
 
-def die_by(sig: int) -> NoReturn:
+def die_by(sig: int):
     """The CLI's death by a signal, as its caller would see it — bash's
     report, a pipeline's status — without a core dump of the shim's."""
     try:
@@ -634,7 +635,7 @@ def main() -> int:
     cap = int(env.get("VIVI_MAX_INVOCATIONS") or 0)
     argv = [name, *sys.argv[1:]]
     record = Record(trace_dir, argv, stdin)
-    if tracelog.reserve(tracelog.count_file(trace_dir, name), cap):
+    if rawtrace.reserve(rawtrace.count_file(trace_dir, name), cap):
         ran = run(real, argv, shut, ignored, record)
     else:
         ran = refusal(name, cap, record)

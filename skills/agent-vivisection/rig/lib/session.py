@@ -56,7 +56,7 @@ class TurnDir(Generic[P]):
         self.transcript = path / "transcript.jsonl"  # runner-native events
         self.stderr = path / "stderr.txt"  # the agent CLI's, or adapter errors
         self.trace = path / "trace.jsonl"  # one record per CLI invocation
-        # the shim's raw records (tracelog), assembled into trace on the host
+        # the shim's raw records (rawtrace), assembled into trace on the host
         self.raw_trace = path / "raw-trace"
         self.mcp_trace = path / "mcp-trace.jsonl"  # one per MCP message
         # one per request to the egress filter: {t, method, host, port,

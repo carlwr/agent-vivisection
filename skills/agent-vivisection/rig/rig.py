@@ -66,9 +66,9 @@ PROMPT = STATE / "prompt.txt"
 SYSTEM_PROMPT = STATE / "system-prompt.txt"
 EGRESS_LOG = PurePosixPath("/tmp/egress.jsonl")  # in the egress sidecar
 BIN = PurePosixPath("/usr/local/bin")  # where the AUT finds a CLI
-# the rig's python survives a variant hiding python3; -E -s: the AUT's env
-# can't reach it
-PY = [str(ROOT / "bin/python3"), "-E", "-s"]
+# the rig's python survives a variant hiding python3; -E -s -S: the AUT's
+# env can't reach it, nor site dirs' hooks — and it starts faster
+PY = [str(ROOT / "bin/python3"), "-E", "-s", "-S"]
 
 # Stops the turn's adapter: SIGTERM — it stops its agent and writes what
 # it has (runner.STOP_SIGNALS) — then SIGKILL, past a grace. A PID no

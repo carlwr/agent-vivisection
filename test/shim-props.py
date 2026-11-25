@@ -37,6 +37,7 @@ sys.path[:0] = ["/opt/props/site", "/opt/rig/lib"]  # props.py's copies
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+import rawtrace
 import tracelog
 
 SHIM = json.loads(os.environ["SHIM"])
@@ -517,7 +518,7 @@ def not_run():
 def keep_cut():
     """A stream past the keep limit: its reader gets all of it, the record
     its first KEEP bytes — the stream listed `truncated`."""
-    n = tracelog.KEEP + 1
+    n = rawtrace.KEEP + 1
     with tempfile.TemporaryDirectory() as d:
         trace = Path(d) / "trace"
         env = {**os.environ, "VIVI_REAL_BIN": "/usr/bin/head",
@@ -526,7 +527,7 @@ def keep_cut():
                            capture_output=True, stdin=subprocess.DEVNULL)
         [r] = tracelog.assemble(trace, strict=True)
     assert len(p.stdout) == n, f"stdout: {len(p.stdout)}"
-    assert "stdout" in r and len(r["stdout"]) == tracelog.KEEP \
+    assert "stdout" in r and len(r["stdout"]) == rawtrace.KEEP \
         and r.get("truncated") == ["stdout"], show(r)
 
 

@@ -41,11 +41,13 @@ if sys.version_info < (3, 11):
     sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
              f"not {sys.version.split()[0]}")
 sys.path[:0] = [str(LIB), str(RIG)]  # the modules below
+import rawtrace
 import tracelog
 from rig import (
     AUT_LIMITS,
     BASE,
     CONTAINER_PREFIX,
+    PY,
     REDACTED,
     SHIM,
     scrub,
@@ -54,7 +56,7 @@ from rig import (
 )
 from session import Egress, Session, SessionDir, Tool, TurnDir, jsonl
 
-PY = [sys.executable, "-E", "-s"]  # as the rig runs its lib
+HOST_PY = [sys.executable, *PY[1:]]  # as the rig runs its lib
 PROXY = LIB / "mcp-proxy.py"
 fails = []
 
@@ -134,7 +136,7 @@ def mcp_passthrough(sent: list[bytes], last_newline: bool):
     kept = [line for line in read if line.strip()]
     with tempfile.TemporaryDirectory() as d:
         trace = Path(d) / "mcp.jsonl"
-        p = subprocess.run([*PY, PROXY, "--name", "echo",
+        p = subprocess.run([*HOST_PY, PROXY, "--name", "echo",
                             "--trace", trace, "--", "cat"],
                            input=data, capture_output=True, timeout=20)
         assert p.returncode == 0, p.stderr
@@ -156,7 +158,7 @@ def mcp_server_end(replies: int, status: int):
     line = b'{"jsonrpc": "2.0", "id": 1, "method": "ping"}\n'
     with tempfile.TemporaryDirectory() as d:
         p = subprocess.Popen(
-            [*PY, PROXY, "--name", "s", "--trace", Path(d) / "mcp.jsonl",
+            [*HOST_PY, PROXY, "--name", "s", "--trace", Path(d) / "mcp.jsonl",
              "--", "sh", "-c", f"head -n {replies}; {end}"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE)
@@ -298,20 +300,20 @@ def tampered_traces(invocations: list[tuple[bool, dict[str, Any]]],
 
 
 def raw_write(d: Path, record: dict[str, Any]) -> None:
-    """A record in the shim's raw layout (tracelog's doc): its invocation's
+    """A record in the shim's raw layout (rawtrace's doc): its invocation's
     dir. Past 128, its exit as a death by signal."""
     d.mkdir()
     status = record.get("exit", 0)
     files = {
-        tracelog.START: fields(ts=record["ts"], pid=record["pid"],
+        rawtrace.START: fields(ts=record["ts"], pid=record["pid"],
                                ppid=record["ppid"],
                                stdin_kind=record["stdin_kind"]),
-        tracelog.ARGV: b"".join(a.encode() + b"\0" for a in record["argv"]),
-        tracelog.CWD: record["cwd"].encode(),
-        tracelog.PARENT_CMD: record["parent_cmd"].encode() + b"\0",
+        rawtrace.ARGV: b"".join(a.encode() + b"\0" for a in record["argv"]),
+        rawtrace.CWD: record["cwd"].encode(),
+        rawtrace.PARENT_CMD: record["parent_cmd"].encode() + b"\0",
         **{k: record[k].encode() for k in tracelog.STREAMS if k in record}}
     if "stdin_path" in record:
-        files[tracelog.STDIN_PATH] = record["stdin_path"].encode()
+        files[rawtrace.STDIN_PATH] = record["stdin_path"].encode()
     if "exit" in record:
         end = {"status": status if status <= 128 else 128 - status,
                "ts_end": record["ts_end"]}
@@ -319,7 +321,7 @@ def raw_write(d: Path, record: dict[str, Any]) -> None:
             end["refused"] = 1
         if record.get("truncated"):
             end["cut"] = " ".join(record["truncated"])
-        files[tracelog.END] = fields(**end)
+        files[rawtrace.END] = fields(**end)
     for name, data in files.items():
         (d / name).write_bytes(data)
 
@@ -363,7 +365,7 @@ def assemble_script(records: list[dict[str, Any]]):
         raw.mkdir()
         for i, r in enumerate(records):
             raw_write(raw / str(i), r)
-        p = subprocess.run([*PY, SCRIPTS / "assemble.py", raw],
+        p = subprocess.run([*HOST_PY, SCRIPTS / "assemble.py", raw],
                            capture_output=True, timeout=20)
     assert p.returncode == 0, p.stderr
     got = [json.loads(x) for x in p.stdout.splitlines()]
@@ -382,14 +384,14 @@ def keep_limit(chunks: list[bytes], keep: int, cut: bool):
               "stderr": "", "exit": 0, "ts_end": 0.0}
     if cut:
         record["truncated"] = ["stdout"]
-    kept, tracelog.KEEP = tracelog.KEEP, keep
+    kept, rawtrace.KEEP = rawtrace.KEEP, keep
     try:
         with tempfile.TemporaryDirectory() as d:
             raw_write(Path(d) / "x", record)
             (Path(d) / "x" / "stdout").write_bytes(whole)
             [r] = tracelog.assemble(d, strict=True)
     finally:
-        tracelog.KEEP = kept
+        rawtrace.KEEP = kept
     assert "stdout" in r and r["stdout"] == whole[:keep].decode(
         "utf-8", "replace"), r
     assert r.get("truncated", []) == (["stdout"] if cut or len(whole) > keep
@@ -404,8 +406,8 @@ JUNK = ["link-dir", "link-file", "fifo", "file", "junk-dir", ".dot-dir"]
 @settings(max_examples=100, deadline=None)
 @given(st.lists(invocation_records, max_size=3),
        st.lists(st.sampled_from(JUNK), unique=True),
-       st.dictionaries(st.sampled_from([*tracelog.STREAMS, tracelog.START,
-                                        tracelog.END, tracelog.ARGV,
+       st.dictionaries(st.sampled_from([*tracelog.STREAMS, rawtrace.START,
+                                        rawtrace.END, rawtrace.ARGV,
                                         "x"]),
                        st.binary(max_size=30), max_size=4))
 def tampered_raw(records: list[dict[str, Any]], junk: list[str],
@@ -437,8 +439,8 @@ def tampered_raw(records: list[dict[str, Any]], junk: list[str],
                 path.mkdir()
                 for k, v in files.items():
                     (path / k).write_bytes(v)
-                os.mkfifo(path / tracelog.CWD)
-                (path / tracelog.PARENT_CMD).symlink_to(outside / "secret")
+                os.mkfifo(path / rawtrace.CWD)
+                (path / rawtrace.PARENT_CMD).symlink_to(outside / "secret")
         got: list[Any] = []
         worker = threading.Thread(target=lambda: got.extend(
             tracelog.assemble(root)), daemon=True)

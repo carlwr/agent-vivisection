@@ -21,6 +21,7 @@ import time
 from typing import Any, NoReturn
 
 import proc
+import rawtrace
 import tracelog
 from tracelog import C2S, S2C, Direction
 
@@ -36,7 +37,7 @@ def parse(line: bytes) -> Any:
 
 def refusal(request: dict[str, Any], cap: int) -> dict[str, Any]:
     """A tool error answering `request`, past the budget."""
-    note = tracelog.exhausted(cap)
+    note = rawtrace.exhausted(cap)
     return {"jsonrpc": "2.0", "id": request.get("id"),
             "result": {"content": [{"type": "text", "text": note}],
                        "isError": True}}
@@ -89,7 +90,7 @@ def main() -> NoReturn:
                     continue
                 msg = parse(line)
                 if tracelog.is_tool_call(msg) \
-                        and not tracelog.reserve(count, args.cap):
+                        and not rawtrace.reserve(count, args.cap):
                     reply = refusal(msg, args.cap)
                     log(C2S, msg, refused=True)
                     log(S2C, reply, refused=True)

@@ -80,7 +80,7 @@
       "type": "array",
       "items": { "enum": ["stdout", "stderr", "merged"] },
       "minItems": 1,
-      "description": "Present when a stream passed the shim's keep limit (tracelog KEEP): the field holds its start; the CLI and its reader got all of it."
+      "description": "Present when a stream passed the shim's keep limit (rawtrace KEEP): the field holds its start; the CLI and its reader got all of it."
     }
   },
   "oneOf": [

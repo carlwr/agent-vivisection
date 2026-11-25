@@ -19,7 +19,9 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["proc", "rig", "runner", "session", "shim", "tracelog"]
+known-first-party = [
+  "proc", "rawtrace", "rig", "runner", "session", "shim", "tracelog",
+]
 
 [tool.pyright]
 pythonVersion = "3.11"  # requires-python's
