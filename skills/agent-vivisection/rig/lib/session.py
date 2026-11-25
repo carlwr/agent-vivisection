@@ -56,13 +56,16 @@ class TurnDir(Generic[P]):
         """Signs the turn did not run as meant — check before counting it:
         killed (exit 137: SIGKILL, e.g. the engine's OOM killer);
         no_model_calls (credentials, quota, an unreachable API); no_usage
-        (the adapter wrote no usage.json); no_final (no final message)."""
+        (the adapter wrote no usage.json); no_final (no final message);
+        interrupted (a stop signal cut `rig turn` short)."""
         stats = read_json(Path(self.stats), {})
         usage = read_json(Path(self.usage))
         final = Path(self.final)
         found = []
         if stats.get("exit") == 137:
             found.append("killed")
+        if stats.get("interrupted"):
+            found.append("interrupted")
         if usage is None:
             found.append("no_usage")
         elif usage.get("model_calls") == 0:
@@ -179,6 +182,9 @@ class TurnStats:
     # requests the egress filter refused, {host:port: count}; None: an open
     # network
     egress_denied: dict[str, int] | None = None
+    # the stop signal that cut `rig turn` short — SIGTERM, SIGINT, SIGHUP:
+    # the adapter was asked to stop, and wrote what it had; None: none did
+    interrupted: int | None = None
 
     def save(self, td: TurnDir[Path]) -> None:
         write_json(td.stats, asdict(self))

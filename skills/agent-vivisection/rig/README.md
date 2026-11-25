@@ -8,7 +8,7 @@ Knows sessions, turns, tools, runners. Knows nothing of what a session is for.
 
 - a docker engine reachable via `docker` — any engine; on macOS e.g. colima (a Linux VM running Docker; the `docker` CLI talks to it)
 - Python 3.11+ on the host — the image brings its own; macOS's bundled python3 may be older
-- tools under test: Linux executables for the engine's architecture — `rig start` rejects others
+- tools under test: Linux executables for the engine's architecture, or `#!` scripts — `rig start` rejects others
 - engine memory for parallel sessions: an agent CLI can grow past 1 GB (opencode) — past the engine's memory its OOM killer SIGKILLs agents: turn exit 137, the engine's kernel log names the process
 
 ## Usage
@@ -53,6 +53,9 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
   - read from the caller's env at each `rig turn`, not at start
   - values redacted from copied-out files; `turn.json` `.redacted` lists the files
   - a runner's alternatives (an API key or a subscription login): the first set at the first turn, for the whole session — `session.json` `.credentials`
+- a `rig turn` interrupted — SIGTERM, SIGINT, SIGHUP, e.g. a caller's timeout: the adapter asked to stop, the turn recorded with what ran (`turn.json` `.interrupted`; fault `interrupted`)
+  - the conversation after it: as the runner left it — a next turn may fail (runner READMEs)
+  - killed outright (SIGKILL): the AUT may run on, nothing recorded — the session's next `rig turn` stops it and refuses; start a new session
 - `rig exec`'s MCP client: `lib/mcp-call.py`
 
 ## Session dir
@@ -68,6 +71,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - the trace mechanics, if it looks: a tool's PATH entry is a wrapper naming the shim and the real binary; running that binary directly bypasses the trace (check transcripts); its looking flagged: `turn.json` `.probe_aware`
   - an image command traced in place keeps its own path: called by it, the wrapper is bypassed
   - shell functions or aliases its agent CLI defines come before PATH: one under a tool's name bypasses the wrapper — `type -a` shows it, `which` misses it (seen: claude — its README)
+- a CLI run through the shim as without it — its stdin, signals, exit status, argv[0], env; what still differs (stdout and stderr are pipes, …): `lib/shim.py`'s docstring
 - MCP servers through its agent CLI only — launched via `lib/mcp-proxy.py`, binaries off PATH
 - its runner's credentials — the agent CLI runs as the AUT's user (redaction: Usage, above)
 

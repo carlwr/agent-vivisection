@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Self-test MCP server, stdio: one tool, `echo`, returning its `text`."""
+"""Self-test MCP server, stdio: tool `echo` returns its `text`; tool `exit`
+exits the server — a crash, as its client sees it. Its first stdout line is
+no JSON-RPC: a banner, as some servers print."""
 import json
 import sys
 
-TOOL = {"name": "echo", "description": "Return the text.",
-        "inputSchema": {"type": "object",
-                        "properties": {"text": {"type": "string"}},
-                        "required": ["text"]}}
+TOOLS = [{"name": "echo", "description": "Return the text.",
+          "inputSchema": {"type": "object",
+                          "properties": {"text": {"type": "string"}},
+                          "required": ["text"]}},
+         {"name": "exit", "description": "Exit the server.",
+          "inputSchema": {"type": "object", "properties": {}}}]
 
 
 def result(method, params):
@@ -16,13 +20,16 @@ def result(method, params):
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "echo", "version": "0"}}
     if method == "tools/list":
-        return {"tools": [TOOL]}
+        return {"tools": TOOLS}
     if method == "tools/call":
+        if params["name"] == "exit":
+            sys.exit(3)
         text = params["arguments"].get("text", "")
         return {"content": [{"type": "text", "text": text}]}
     return None
 
 
+print("echo server ready", flush=True)
 for line in sys.stdin:
     msg = json.loads(line)
     if "id" not in msg:  # a notification

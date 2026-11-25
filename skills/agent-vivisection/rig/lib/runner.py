@@ -11,7 +11,8 @@ import signal
 import subprocess
 import sys
 import traceback
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
@@ -21,6 +22,9 @@ from session import TurnDir, write_json
 # the AUT's work dir, in the container — image/Dockerfile makes it
 WORK = PurePosixPath("/home/user/work")
 TIMED_OUT = 124  # exit code, as timeout(1)'s
+# a request to stop the turn early — e.g. the rig's, itself interrupted:
+# what has run is still recorded
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 T = TypeVar("T")
 D = TypeVar("D")
 
@@ -129,19 +133,48 @@ def version_of(version):
     return p.stdout.strip()
 
 
+class Interrupted(BaseException):
+    """A stop signal, raised where the main thread is (`interruptible`).
+    BaseException, as KeyboardInterrupt: `except Exception` passes it on."""
+
+    def __init__(self, sig: int):
+        super().__init__(sig)
+        self.sig = sig
+
+
+@contextmanager
+def interruptible() -> Iterator[None]:
+    """Within: a stop signal raises Interrupted."""
+    def handler(sig, _frame):
+        raise Interrupted(sig)
+    old = {sig: signal.signal(sig, handler) for sig in STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
+
+
 def run(cmd: list[str], turn: Turn) -> int:
     """Run the agent CLI in the work dir: stdout -> transcript.jsonl, stderr
-    -> stderr.txt. Its exit code; TIMED_OUT on timeout, the process group
-    killed."""
+    -> stderr.txt. Its exit code; on timeout, TIMED_OUT, on a stop signal
+    128 + it — either way its process group stopped."""
     with open(turn.out.transcript, "wb") as out, \
             open(turn.out.stderr, "wb") as err:
-        p = subprocess.Popen(cmd, cwd=WORK, stdin=subprocess.DEVNULL,
-                             stdout=out, stderr=err, start_new_session=True)
+        p = None
         try:
-            rc = p.wait(timeout=turn.timeout)
+            with interruptible():
+                p = subprocess.Popen(cmd, cwd=WORK, stdin=subprocess.DEVNULL,
+                                     stdout=out, stderr=err,
+                                     start_new_session=True)
+                rc = p.wait(timeout=turn.timeout)
         except subprocess.TimeoutExpired:
             stop_group(p)
             return TIMED_OUT
+        except Interrupted as e:
+            if p:
+                stop_group(p)
+            return 128 + e.sig
     return rc if rc >= 0 else 128 - rc
 
 
@@ -245,13 +278,23 @@ class Mcp:
         self.id += 1
         self.send({"jsonrpc": "2.0", "id": self.id, "method": method,
                    "params": params})
-        for line in self.stdout:
-            msg = json.loads(line)
+        for msg in self.messages():
             if msg.get("id") == self.id:
                 if "error" in msg:
                     raise RuntimeError(msg["error"].get("message"))
                 return msg.get("result", {})
         raise RuntimeError("MCP server closed")
+
+    def messages(self):
+        """The server's JSON-RPC messages; other stdout lines — a banner, a
+        stray log line — skipped, as agent CLIs' clients do."""
+        for line in self.stdout:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                yield msg
 
     def call(self, tool, arguments) -> str:
         """The tool's text content; "ERROR: ..." on failure."""

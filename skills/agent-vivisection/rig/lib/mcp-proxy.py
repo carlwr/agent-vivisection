@@ -2,6 +2,7 @@
 """MCP trace proxy: between an MCP client and a stdio MCP server, forwards
 newline-delimited JSON-RPC both ways and appends every message to a JSONL
 trace. Past the budget, a `tools/call` is answered with a tool error instead.
+Exits with the server: its client sees the server's exit, a crash too.
 
 Usage: mcp-proxy.py --name NAME --trace FILE [--cap N] -- SERVER [ARGS...]
 
@@ -62,31 +63,39 @@ def main():
     to_server, from_server = server.stdin, server.stdout
     assert to_server and from_server  # PIPEs
 
-    def pump():
+    def requests():
+        """Client to server, until the client's EOF — then the server's —
+        or the server is gone."""
+        try:
+            for line in sys.stdin.buffer:
+                if not line.strip():
+                    continue
+                msg = parse(line)
+                if isinstance(msg, dict) and msg.get("method") == "tools/call" \
+                        and not tracelog.reserve(args.trace, args.name,
+                                                 args.cap):
+                    reply = refusal(msg, args.cap)
+                    log(C2S, msg, refused=True)
+                    log(S2C, reply, refused=True)
+                    to_client((json.dumps(reply) + "\n").encode())
+                    continue
+                log(C2S, msg)
+                to_server.write(line)
+                to_server.flush()
+            to_server.close()
+        except (BrokenPipeError, ValueError):  # the server's stdin closed
+            pass
+
+    threading.Thread(target=requests, daemon=True).start()
+    # Server to client, until the server's EOF: the proxy ends with it, so
+    # the client sees the server's exit, a crash included.
+    try:
         for line in from_server:
             log(S2C, parse(line))
             to_client(line)
-
-    replies = threading.Thread(target=pump, daemon=True)
-    replies.start()
-    for line in sys.stdin.buffer:
-        if not line.strip():
-            continue
-        msg = parse(line)
-        if isinstance(msg, dict) and msg.get("method") == "tools/call" \
-                and not tracelog.reserve(args.trace, args.name, args.cap):
-            reply = refusal(msg, args.cap)
-            log(C2S, msg, refused=True)
-            log(S2C, reply, refused=True)
-            to_client((json.dumps(reply) + "\n").encode())
-            continue
-        log(C2S, msg)
-        to_server.write(line)
-        to_server.flush()
-    to_server.close()
-    replies.join(timeout=5)
+    except BrokenPipeError:  # the client is gone
+        server.terminate()
     return server.wait()
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """Rig self-test, offline: a scripted runner (no model, no API key) drives the
-shim, mcp-proxy, budgets under concurrency, revoke, --no-tools, timeout,
-redaction, credential alternatives, the egress filter, work-dir seeds and
-copy-out in real containers, and checks every trace record against its
-schema. Needs docker and the base image; seconds.
+shim — as the CLI's caller would see it: stdin, signals, argv[0], env —
+mcp-proxy, an MCP server's exit, budgets under concurrency, revoke,
+--no-tools, timeout, interrupted turns, redaction, credential alternatives,
+the egress filter, work-dir seeds and copy-out in real containers, and
+checks every trace record against its schema. Needs docker and the base
+image; about a minute.
 
 Usage: run.py [--keep DIR]   (keeps the session dirs, e.g. for a look)
 """
+import ast
 import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,14 +80,21 @@ def check(ok, what):
         print(f"     last rig stderr: {last_stderr.strip()}")
 
 
-def rig(*args, input=None, env=None):
-    """`env`: overrides of the test's env; None values unset."""
-    global last_stderr
+def rig_env(env=None):
+    """The test's env for the rig; `env`: overrides, None values unset."""
     env = {**os.environ, "RIG_TEST_SECRET": SECRET, "RIG_TEST_EXTRA": EXTRA,
            **(env or {})}
-    env = {k: v for k, v in env.items() if v is not None}
-    p = subprocess.run([str(RIG / "rig.py"), *map(str, args)], input=input,
-                       capture_output=True, text=True, env=env)
+    return {k: v for k, v in env.items() if v is not None}
+
+
+def rig_argv(*args):
+    return [str(RIG / "rig.py"), *map(str, args)]
+
+
+def rig(*args, input=None, env=None):
+    global last_stderr
+    p = subprocess.run(rig_argv(*args), input=input, capture_output=True,
+                       text=True, env=rig_env(env))
     last_stderr = p.stderr
     return p
 
@@ -230,6 +242,9 @@ def main(tmp):
           "run: start, turn, stop")
 
     image_tools(tmp, base, turn)
+    shim_fidelity(tmp, base, turn)
+    interrupts(tmp, base, turn)
+    mcp_exit(tmp, base, turn)
     work_files(tmp, base, turn)
     egress(tmp, base, turn)
     alternatives(tmp, base, turn)
@@ -279,6 +294,135 @@ def image_tools(tmp, base, turn):
     check(r.returncode != 0 and "no such command" in r.stderr,
           "start refuses: image tool missing")
     rig("stop", tmp / "neg-image")
+
+
+def shim_fidelity(tmp, base, turn):
+    """The CLI runs as its caller would run it: stdin read only as far as
+    the CLI reads — a `while read` loop around it, a slow producer, a
+    partial reader; SIGPIPE; signals forwarded, a death by one re-raised;
+    argv[0] its name, no VIVI_* in its env; odd argv bytes; a closed
+    stdout."""
+    s = SessionDir(tmp / "s9")
+    tools = [x for t in ("stat", "head", "yes", "sleep", "env")
+             for x in ("--tool", t)]
+    r = rig("start", s.path, *base, "--tool", f"tool={T / 'tool'}", *tools)
+    check(r.returncode == 0, "start: shim fidelity")
+    if r.returncode:
+        return
+    t = turn(s, r"""
+        open("in.txt", "w").write("abcdef\n")
+        for name, cmd in [
+            ("loop", "printf 'a\\nb\\nc\\n' | while read x; do "
+                     "stat -c %n / >/dev/null; echo $x; done"),
+            ("slow", "(sleep 0.5; echo late) | tool 0"),
+            ("partial", "{ head -c 3; echo '|'; cat; } < in.txt"),
+            ("sigpipe", "timeout 10 bash -c 'yes | head -n 1; "
+                        "echo ${PIPESTATUS[@]}'"),
+            ("signal", "sleep 30 & p=$!; sleep 0.5; kill $p; wait $p; "
+                       "echo $?; ps -eo args | grep -cx 'sleep 30'"),
+            ("argv0", "stat --bogus-0451 2>&1 | head -n 1"),
+            ("env", "env | grep -c ^VIVI_"),
+            ("badarg", "stat $'\\xff' >/dev/null 2>&1; echo $?"),
+            ("closed", "stat -c %n / >&-; echo $?"),
+        ]:
+            print(name, repr(sh(cmd)))
+    """)
+    out = {name: ast.literal_eval(v) for name, _, v
+           in (x.partition(" ") for x in t.final.splitlines())}
+    by = {}
+    for x in t.trace:
+        by.setdefault(x["argv"][0], []).append(x)
+    check(out.get("loop") == "a\nb\nc\n" and len(by.get("stat", [])) >= 3,
+          "stdin: a `while read` loop around the CLI keeps its lines")
+    check(out.get("slow") == "0\nlate\n"
+          and any(x["stdin"] == "late\n" for x in by.get("tool", [])),
+          "stdin: a slow producer's data reaches the CLI, and the record")
+    check(out.get("partial") == "abc|\ndef\n"
+          and any(x["argv"] == ["head", "-c", "3"] and x["stdin"] == "abc"
+                  for x in by.get("head", [])),
+          "stdin: a partial reader leaves the rest; records what it read")
+    check(out.get("sigpipe") == "y\n141 0\n",
+          "SIGPIPE: `yes | head -n 1` ends, yes killed by it")
+    check(out.get("signal") == "143\n0\n"
+          and any(x["argv"] == ["sleep", "30"] and x["exit"] == 143
+                  for x in by.get("sleep", [])),
+          "signals: forwarded to the CLI, its death recorded and re-raised")
+    check(out.get("argv0", "").startswith("stat: ")
+          and out.get("env") == "0\n",
+          "the CLI's argv[0] is its name; VIVI_* not in its env")
+    check(out.get("badarg") == "1\n" and any(
+              x["argv"] == ["stat", "\ufffd"] for x in by.get("stat", [])),
+          "argv: invalid UTF-8 replaced in the record, the CLI run")
+    closed = out.get("closed", "")
+    check(closed.startswith("1\n") and "Traceback" not in closed,
+          "a closed stdout: closed for the CLI too")
+    rig("stop", s.path)
+
+
+def interrupts(tmp, base, turn):
+    """`rig turn` stopped by a signal: the adapter asked to stop, the turn
+    recorded `interrupted`, the next turn a fresh one; killed past
+    handling: the next turn refuses."""
+    s = SessionDir(tmp / "s10")
+    r = rig("start", s.path, *base)
+    check(r.returncode == 0, "start: interrupts")
+    if r.returncode:
+        return
+    container = Session.load(s).container
+    prompt = tmp / "long.py"
+    prompt.write_text('sh("sleep 60")')
+
+    def cut(sig):
+        """A turn, signalled once underway: the rig's exit status."""
+        p = subprocess.Popen(rig_argv("turn", s.path, "--prompt-file",
+                                      prompt), env=rig_env(),
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        time.sleep(3)
+        p.send_signal(sig)
+        return p.wait(timeout=60)
+
+    def adapters():
+        ps = subprocess.run(["docker", "exec", container, "ps", "-eo",
+                             "args"], capture_output=True, text=True).stdout
+        return [x for x in ps.splitlines()
+                if "adapter.py" in x or "sleep 60" in x]
+
+    rc = cut(signal.SIGTERM)
+    stats = read_json(s.turn(1).stats) or {}
+    check(rc == 143 and stats.get("interrupted") == signal.SIGTERM
+          and "interrupted" in s.turn(1).faults() and not adapters(),
+          "SIGTERM: the adapter stopped, the turn recorded interrupted")
+    t = turn(s, 'print(1)')
+    check(t.rc == 0 and t.dir.n == 2 and t.final.strip() == "1",
+          "after an interrupted turn: the next one, fresh")
+    cut(signal.SIGKILL)
+    r = rig("turn", s.path, "--prompt-file", prompt)
+    check(r.returncode != 0 and "cut short unrecorded" in r.stderr
+          and not adapters(),
+          "killed past handling: the next turn refuses, the adapter stopped")
+    rig("stop", s.path)
+
+
+def mcp_exit(tmp, base, turn):
+    """An MCP server's exit reaches its client at once — the proxy exits
+    with it; its banner line, traced, skipped by the client."""
+    s = SessionDir(tmp / "s11")
+    r = rig("start", s.path, *base, "--mcp", f"echo={T / 'mcp-server.py'}")
+    check(r.returncode == 0, "start: MCP server exit")
+    if r.returncode:
+        return
+    t = turn(s, r"""
+        print(mcp("echo", "echo", text="before"))
+        print(mcp("echo", "exit"))
+    """, "--timeout", "60")
+    banner = [x for x in trace(t.dir.mcp_trace) if x["msg"] == "echo server "
+              "ready"]
+    check(t.rc == 0 and t.final.splitlines() == [
+              "before", "ERROR: MCP server closed"]
+          and t.stats["wall_s"] < 20 and len(banner) == 1,
+          "MCP: a server's exit reaches the client; a banner line skipped")
+    rig("stop", s.path)
 
 
 def work_files(tmp, base, turn):
@@ -457,6 +601,7 @@ def refusals(tmp, base, existing):
     bins = {"macho": b"\xcf\xfa\xed\xfe" + bytes(16),
             "elf": b"\x7fELF\x02\x01\x01" + bytes(11)
             + other.to_bytes(2, "little")}
+    bins["noshebang"] = b"echo hi\n"
     for name, data in bins.items():
         (tmp / name).write_bytes(data)
         (tmp / name).chmod(0o755)
@@ -465,7 +610,8 @@ def refusals(tmp, base, existing):
              (["--tool", f"e={tmp / 'elf'}"], "another architecture"),
              (["--mcp", "noequals"], "NAME=PATH"),
              (["--file", f"../x={tmp}"], "REL inside the work dir"),
-             (["--file", f"x={tmp / 'no-such-0451'}"], "no such file")]
+             (["--file", f"x={tmp / 'no-such-0451'}"], "no such file"),
+             (["--tool", f"n={tmp / 'noshebang'}"], "nor a #! script")]
     for args, msg in cases:
         r = rig("start", tmp / "neg", *base, *args)
         check(r.returncode != 0 and msg in r.stderr

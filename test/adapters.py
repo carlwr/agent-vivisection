@@ -158,7 +158,7 @@ def deepseek(tmp):
     log = read_json(out.path / "transcript.json")
     check(rc == 0 and out.final.read_text() == "done", "answer: exit 0, final")
     functions = [f["function"]["name"] for f in api.requests[0]["tools"]]
-    check(functions == ["bash", "echo__echo"],
+    check(functions == ["bash", "echo__echo", "echo__exit"],
           "functions: bash, MCP tools as <server>__<tool>")
     check([r["content"] for r in log[0]["tool_results"]]
           == ["hi", "yo", "ERROR: unknown tool 'nope'", "\ufffdx"],

@@ -61,6 +61,7 @@ Reasoning effort: pass-through `-c model_reasoning_effort=LEVEL`; the stream doe
 - `usage.json`: `model_calls` and `cost_usd` not reported; `stop` is the last turn event's type
 - no spend cap: codex has no turn or cost limit
 - usage: reported as the thread's running totals, made per turn by the adapter
+- a turn interrupted before codex saved its thread: the next turn's resume fails, exit 1 — the session can't continue
 
 ## Network
 

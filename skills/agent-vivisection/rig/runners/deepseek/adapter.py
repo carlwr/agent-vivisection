@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -23,7 +24,9 @@ API = "https://api.deepseek.com/v1/chat/completions"
 KEY = "DEEPSEEK_API_KEY"
 CLIP = 16000  # tool-result bytes returned to the model
 EXIT: dict[str | None, int] = {"answer": 0, "wrap_up": 0, "round_cap": 0,
-        "deadline": runner.TIMED_OUT}  # else 1
+        "deadline": runner.TIMED_OUT,
+        # a stop signal — the rig's request is SIGTERM
+        "interrupted": 128 + signal.SIGTERM}  # else 1
 WRAP_UP = ("Tool-call limit reached: no more tools. Give your final answer "
            "now, from what you have.")
 
@@ -224,39 +227,47 @@ def arguments(call):
 
 def converse(model, messages, tools, post, opts, deadline, report):
     """Model calls, each extending `messages`, until an answer, the round
-    cap or the deadline: the transcript, the final answer, the usage."""
-    log, final = [], ""
+    cap, the deadline or a stop signal: the transcript, the final answer,
+    the usage."""
+    log = []
     usage = Usage(input_tokens=0, output_tokens=0, cache_read_tokens=0,
-                  reasoning_tokens=0, stop="round_cap")
+                  reasoning_tokens=0)
     body = {"model": model, "messages": messages}
     if tools.functions:
         body["tools"] = tools.functions
     if opts.reasoning_effort:
         body["reasoning_effort"] = opts.reasoning_effort
-    for i in range(opts.max_rounds):
-        try:
-            resp = post(body)
-        except Exception as e:
-            past = time.monotonic() >= deadline
-            usage.stop = "deadline" if past else "api_error"
-            report(f"ERROR: API call failed: {reason(e)}")
-            break
-        add_usage(usage, resp)
-        choice = resp["choices"][0]
-        msg = choice["message"]
-        log.append(entry(i, choice, resp.get("usage") or {}))
-        messages.append(echo(msg))
-        calls = msg.get("tool_calls") or []
-        if not calls:
-            final, usage.stop = msg.get("content") or "", "answer"
-            break
-        results = tools.run(calls)
-        log[-1]["tool_results"] = results
-        messages.extend({"role": "tool", "tool_call_id": r["id"],
-                         "content": r["content"]} for r in results)
-        if time.monotonic() >= deadline:
-            usage.stop = "deadline"
-            break
+
+    def rounds():
+        """The final answer, and why the calls stopped."""
+        for i in range(opts.max_rounds):
+            try:
+                resp = post(body)
+            except Exception as e:
+                report(f"ERROR: API call failed: {reason(e)}")
+                past = time.monotonic() >= deadline
+                return "", "deadline" if past else "api_error"
+            add_usage(usage, resp)
+            choice = resp["choices"][0]
+            msg = choice["message"]
+            log.append(entry(i, choice, resp.get("usage") or {}))
+            messages.append(echo(msg))
+            calls = msg.get("tool_calls") or []
+            if not calls:
+                return msg.get("content") or "", "answer"
+            results = tools.run(calls)
+            log[-1]["tool_results"] = results
+            messages.extend({"role": "tool", "tool_call_id": r["id"],
+                             "content": r["content"]} for r in results)
+            if time.monotonic() >= deadline:
+                return "", "deadline"
+        return "", "round_cap"
+
+    try:
+        with runner.interruptible():
+            final, usage.stop = rounds()
+    except runner.Interrupted:
+        final, usage.stop = "", "interrupted"
     if usage.stop == "round_cap" and opts.wrap_up and tools.functions:
         final = wrap_up(body, messages, post, log, usage, report)
     usage.model_calls = len(log)
@@ -309,7 +320,10 @@ def main():
                                      deadline, reporter(turn.out.stderr))
     finally:
         tools.close()
-    saved.write_text(json.dumps(messages))
+    # an interrupted turn leaves the conversation as it was: its last
+    # message may be tool calls without their results
+    if usage.stop != "interrupted":
+        saved.write_text(json.dumps(messages))
     transcript = turn.out.path / "transcript.json"
     transcript.write_text(json.dumps(log, indent=2, ensure_ascii=False))
     runner.finish(turn, final, usage)

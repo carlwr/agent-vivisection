@@ -25,11 +25,11 @@
       "type": "array",
       "items": { "type": "string" },
       "minItems": 1,
-      "description": "Full argv; argv[0] is the CLI's name, not the real binary's path."
+      "description": "Full argv; argv[0] is the CLI's name, not the real binary's path — as the CLI sees it too. Invalid UTF-8 replaced."
     },
     "cwd": {
       "type": "string",
-      "description": "Working directory of the invocation."
+      "description": "Working directory of the invocation, invalid UTF-8 replaced; one removed while in use: $PWD."
     },
     "pid": {
       "type": "integer",
@@ -45,23 +45,29 @@
     },
     "stdin": {
       "type": "string",
-      "description": "Bytes pending on stdin within 0.2 s, invalid UTF-8 replaced. Empty when nothing was pending, or for a stdin that is no pipe, socket or file — a TTY, /dev/null, closed: the CLI inherits it as is."
+      "description": "What the CLI read of its stdin — a pipe, socket or file — invalid UTF-8 replaced; what it left unread stays for the next reader. Empty for a stdin passed through as is: a TTY, /dev/null, closed."
     },
     "stdout": {
       "type": "string",
-      "description": "Everything the real binary wrote to stdout, invalid UTF-8 replaced. Not truncated."
+      "description": "Everything the CLI wrote to stdout while it ran — and children it left, until they idle — invalid UTF-8 replaced; past the shim's keep limit, cut (truncated)."
     },
     "stderr": {
       "type": "string",
-      "description": "Everything the real binary wrote to stderr, invalid UTF-8 replaced. Not truncated. For a refused invocation: the refusal message."
+      "description": "As stdout, for stderr. For a refused invocation: the refusal message; for one that could not start, the reason."
     },
     "exit": {
       "type": "integer",
-      "description": "Exit status of the real binary; 128+N when killed by signal N; 127 when refused or not executable."
+      "description": "Exit status of the real binary; 128+N when killed by signal N (the shim then dies by N too); 127 when refused or not found; 126 when found but not executable."
     },
     "refused": {
       "const": true,
       "description": "Present when the invocation budget was spent: the real binary did not run."
+    },
+    "truncated": {
+      "type": "array",
+      "items": { "enum": ["stdin", "stdout", "stderr"] },
+      "minItems": 1,
+      "description": "Present when a stream passed the shim's keep limit (shim.py KEEP): the field holds its start; the CLI and its reader got all of it."
     }
   }
 }

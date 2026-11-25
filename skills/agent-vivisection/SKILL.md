@@ -237,7 +237,7 @@ Probe answers land in `final.txt`, not the trace — the CLI probe does not invo
 Per turn: `trace.jsonl` (CLI) and `mcp-trace.jsonl` (MCP). Their contract, for any analysis: `rig/lib/trace.schema.json`, `rig/lib/mcp-trace.schema.json`.
 
 - refused calls are records too, flagged `refused` — filter them out when counting what ran
-- bodies (`stdin`/`stdout`/`stderr`) and `parent_cmd` are untruncated — bound what reaches context
+- bodies (`stdin`/`stdout`/`stderr`) and `parent_cmd` are whole — a body past a cap far beyond any context is cut, flagged `truncated` — bound what reaches context
 - `jq -r` un-escapes: raw control bytes / ANSI reach the consumer — strip before a terminal or grep (`tr -d '\000-\010\013-\037'`)
 
 `scripts/summarize.py SESSION...`: one JSONL record per turn (`--sessions`: per session) — identity, usage, faults, trace-derived signals; fields: its header. Aggregate across turns from there; check `faults` before counting a turn.
@@ -288,6 +288,8 @@ Orchestrator scripts run under **zsh** (default macOS harness). Past wedges:
 Silent breakage: `$var:…` applies zsh modifiers — `"models/$m:generateContent"` keeps a fragment of `$m`; brace it, `"${m}:…"`.
 
 A wedged script ties up an orchestrator's bash slot and does not self-clean when the agent returns. Kill by PID (`ps -ef` shows stdin pointing at a unix socket).
+
+A harness's command timeout shorter than `rig turn --timeout` cuts turns short — fault `interrupted`, or a session whose next turn refuses (`rig/README.md`): allow the command longer than `--timeout`, or run it in the background.
 
 ## Report
 

@@ -12,8 +12,10 @@ C2S, S2C = "c2s", "s2c"  # an MCP message's direction: client to server, back
 
 
 def append(trace: str, record: dict) -> None:
-    """Append one JSON record as a line."""
-    with open(trace, "a", encoding="utf-8") as f:
+    """Append one JSON record as a line. A lone surrogate — e.g. an MCP
+    message's `\\udcff` escape — UTF-8 can't encode: written as that JSON
+    escape again, the line still valid."""
+    with open(trace, "a", encoding="utf-8", errors="backslashreplace") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 

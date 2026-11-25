@@ -13,6 +13,7 @@ import os
 import random
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tarfile
@@ -27,7 +28,7 @@ if sys.version_info < (3, 11):
              f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
 import tracelog
-from runner import TIMED_OUT, WORK
+from runner import STOP_SIGNALS, TIMED_OUT, WORK, Interrupted, interruptible
 from session import IMAGE as IMAGE_SOURCE
 from session import Session, SessionDir, Tool, TurnDir, TurnStats
 
@@ -47,6 +48,7 @@ LIB = ROOT / "lib"
 TOOLS = ROOT / "tools"  # the real tool binaries
 STATE = ROOT / "state"
 OUT = ROOT / "out"  # a dir per turn
+ADAPTER_PID = OUT / "adapter.pid"  # the running turn's adapter, which writes it
 TURN_ENV = STATE / "turn.env"
 MCP_MAP = STATE / "mcp.json"
 PROMPT = STATE / "prompt.txt"
@@ -56,6 +58,20 @@ BIN = PurePosixPath("/usr/local/bin")  # where the AUT finds a CLI
 # the rig's python survives a variant hiding python3; -E -s: the AUT's env
 # can't reach it
 PY = [str(ROOT / "bin/python3"), "-E", "-s"]
+
+# Stops the turn's adapter: SIGTERM — it stops its agent and writes what
+# it has (runner.STOP_SIGNALS) — then SIGKILL, past a grace. A PID no
+# longer the adapter's — reused — is left alone.
+STOP_ADAPTER = f"""\
+pid=$(cat {ADAPTER_PID} 2>/dev/null) || exit 0
+grep -qF lib/adapter.py /proc/"$pid"/cmdline 2>/dev/null || exit 0
+kill -TERM "$pid"
+i=0
+while kill -0 "$pid" 2>/dev/null; do
+  [ $i -ge 100 ] && exec kill -KILL "$pid"
+  i=$((i + 1)); sleep 0.2
+done
+"""
 
 MCP_CALL = f"""\
 #!/bin/sh
@@ -78,6 +94,9 @@ PROXY_ENV = {**dict.fromkeys(("HTTPS_PROXY", "https_proxy", "HTTP_PROXY",
                               "http_proxy"), EGRESS_URL),
              **dict.fromkeys(("NO_PROXY", "no_proxy"), "localhost,127.0.0.1")}
 AUT_HOST = "aut"  # the AUT container's name on the session network
+# where the AUT's commands run: no core dumps, as in a typical login shell —
+# the engine's default lets a crashing CLI drop core files in the work dir
+AUT_LIMITS = ["--ulimit", "core=0"]
 
 # an AUT that read its wrapper, the shim or the rig's files leaves their
 # internals in its transcript
@@ -336,19 +355,23 @@ def shadowed(container, tools):
 
 
 def check_binary(source, arch):
-    """Tools are Linux executables for the engine's architecture; scripts
-    pass."""
+    """Tools are Linux ELF executables for the engine's architecture, or #!
+    scripts: the shim execs them itself — no shell's fallback runs a script
+    without a #! line."""
     with source.open("rb") as f:
         head = f.read(20)
     if head[:4] in MACHO:
         raise RigError(f"{source} is a macOS binary; the container runs "
                        "Linux")
-    if head[:4] == b"\x7fELF" and len(head) == 20:
-        order = "little" if head[5] == 1 else "big"
-        machine = int.from_bytes(head[18:20], order)
-        if ELF_MACHINE.get(arch, machine) != machine:
-            raise RigError(f"{source}: built for another architecture than "
-                           f"the engine's ({arch})")
+    if head[:2] == b"#!":
+        return
+    if head[:4] != b"\x7fELF" or len(head) < 20:
+        raise RigError(f"{source}: neither an ELF executable nor a #! script")
+    order = "little" if head[5] == 1 else "big"
+    machine = int.from_bytes(head[18:20], order)
+    if ELF_MACHINE.get(arch, machine) != machine:
+        raise RigError(f"{source}: built for another architecture than the "
+                       f"engine's ({arch})")
 
 
 def session_image(variant):
@@ -477,9 +500,13 @@ def stage(session, out, args):
 
 
 def run_adapter(session, out, names, args):
-    """The adapter's exit code; its output passes through. Credentials are
-    forwarded by name: values stay off argv."""
+    """The adapter's exit code, and the stop signal that cut the turn short
+    if one did: the adapter was then asked to stop, and given time to write
+    what it has. Its output passes through. Credentials are forwarded by
+    name: values stay off argv."""
+    # sh records its PID, the adapter's by exec, for stop_adapter
     cmd = ["docker", "exec", *flags("-e", names), session.container,
+           "sh", "-c", 'echo $$ > "$0" && exec "$@"', ADAPTER_PID,
            *PY, LIB / "adapter.py", "--model", session.model,
            "--prompt-file", PROMPT, "--out-dir", out.path,
            "--timeout", args.timeout, "--mcp", MCP_MAP]
@@ -490,8 +517,28 @@ def run_adapter(session, out, names, args):
     if session.system_prompt is not None:
         cmd += ["--system-prompt", SYSTEM_PROMPT]
     cmd += ["--", *args.extra]
-    return subprocess.run(list(map(str, cmd)),
-                          stdin=subprocess.DEVNULL).returncode
+    try:
+        with interruptible():
+            p = subprocess.run(list(map(str, cmd)), stdin=subprocess.DEVNULL)
+        return p.returncode, None
+    except Interrupted as e:
+        # the rest of the turn's recording, undisturbed: it is what an
+        # interrupted caller still wants
+        for sig in STOP_SIGNALS:
+            signal.signal(sig, signal.SIG_IGN)
+        stop_adapter(session)
+        return 128 + e.sig, e.sig
+
+
+def stop_adapter(session):
+    docker("exec", session.container, "sh", "-c", STOP_ADAPTER, check=False)
+
+
+def unrecorded(session, out):
+    """Whether turn `out` ran before, nothing recorded: `rig turn` killed
+    mid-turn past handling it (SIGKILL)."""
+    return docker("exec", session.container, "test", "-e", out.path,
+                  check=False) is not None
 
 
 def egress_out(session, dst):
@@ -640,7 +687,8 @@ def start(args):
             docker("network", "create", "--internal", egress["network"])
             net = ["--network", egress["network"], "--network-alias",
                    AUT_HOST, *flags("-e", assignments(PROXY_ENV))]
-        docker("run", "-d", "--init", "--name", session.container, *net,
+        docker("run", "-d", "--init", *AUT_LIMITS, "--name",
+               session.container, *net,
                *flags("-e", assignments(settings)), tag, "sleep", "infinity")
         resolve_image_tools(session.container, tools)
         put(session.container,
@@ -695,6 +743,12 @@ def turn(args):
     out, dst = TurnDir.of(OUT, n), sdir.turn(n)
     if dst.path.exists():
         raise RigError(f"{dst.path} exists")
+    if unrecorded(session, out):
+        stop_adapter(session)
+        raise RigError(f"turn {n} was cut short unrecorded (`rig turn` "
+                       "killed mid-turn); its adapter is stopped. The "
+                       "conversation's state is unknown: stop this session, "
+                       "start a new one")
     # credentials: runner-declared, plus the session's --env; alternatives
     # resolve on the first turn and hold for the session
     picked = chosen(session.runner_env)
@@ -709,7 +763,7 @@ def turn(args):
     stage(session, out, args)
 
     t0 = time.monotonic()
-    rc = run_adapter(session, out, names, args)
+    rc, interrupted = run_adapter(session, out, names, args)
     wall = time.monotonic() - t0
 
     copy_out(session, out, dst, args.prompt_file)
@@ -725,13 +779,15 @@ def turn(args):
         mcp_calls=len(tracelog.ran(calls)),
         refused=len(tracelog.refused(trace + calls)),
         probe_aware=probe_aware(dst), redacted=redacted,
-        egress_denied=denied)
+        egress_denied=denied, interrupted=interrupted)
     stats.save(dst)
     session.turns = n
     session.save(sdir)
     blocked = ", egress denied: " + ", ".join(
         f"{h} x{c}" for h, c in denied.items()) if denied else ""
-    print(f"turn {n}: exit {rc}, {wall:.0f}s, "
+    cut = (f", interrupted by {signal.Signals(interrupted).name}"
+           if interrupted else "")
+    print(f"turn {n}: exit {rc}{cut}, {wall:.0f}s, "
           f"{stats.invocations} CLI invocations, {stats.mcp_calls} MCP calls, "
           f"{stats.refused} refused{blocked} -> {dst.path}")
     if session.egress and denied is None:
@@ -788,8 +844,8 @@ def exec_(args):
         path = BIN / name if tool.kind == "tool" else TOOLS / name
         files[path] = (Path(tool.source).read_bytes(), 0o755)
     container = f"{CONTAINER_PREFIX}exec-{random.randrange(1 << 15)}"
-    docker("create", "-i", "--init", "--network", "none", "--name",
-           container, tag, *args.extra)
+    docker("create", "-i", "--init", *AUT_LIMITS, "--network", "none",
+           "--name", container, tag, *args.extra)
     try:
         put(container, files)
         if seeded:
