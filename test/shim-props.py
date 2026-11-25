@@ -697,7 +697,7 @@ CLI_DIR = REAL.parents[1]
 def command(sc: Scenario) -> tuple[str, list[bytes]]:
     """The CLI: its path as the caller finds it direct, its args; the real
     binary put in place."""
-    REAL.unlink()
+    REAL.unlink(missing_ok=True)
     if sc.cli == "script":
         REAL.write_text(CLI)
         REAL.chmod(0o755)
@@ -711,9 +711,9 @@ def command(sc: Scenario) -> tuple[str, list[bytes]]:
 
 def install():
     """The script, run direct; the wrapper; the real binary's dir."""
+    REAL.parent.mkdir(parents=True, exist_ok=True)
     for path, text in ((CLI_DIR / "bin/cli", CLI),
-                       (CLI_DIR / "wrap/cli", WRAPPED["wrapper"]),
-                       (REAL, "")):
+                       (CLI_DIR / "wrap/cli", WRAPPED["wrapper"])):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         path.chmod(0o755)

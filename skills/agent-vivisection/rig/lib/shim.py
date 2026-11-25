@@ -57,7 +57,6 @@ import os
 import resource
 import select
 import stat
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Collection, Iterable
@@ -97,6 +96,7 @@ def parent_cmd(ppid: int) -> bytes:
             return f.read()
     except OSError:  # no /proc, e.g. macOS
         pass
+    import subprocess  # off the hot path: Linux has /proc
     try:
         ps = ["ps", "-o", "command=", "-p", str(ppid)]
         return subprocess.run(ps, capture_output=True).stdout.strip()
@@ -403,10 +403,10 @@ class Outputs:
         self.streams = ["merged"] if self.merged else ["stdout", "stderr"]
         self.err = self.streams[-1]
 
-    def child_fd(self, fd: int) -> int | None:
-        """The CLI's fd 1 or 2; None: closed, as the caller's."""
-        o = self.by_fd.get(fd)
-        return o.w if o else None
+    def child_fds(self) -> dict[int, int]:
+        """The CLI's fd 1 and 2, as dup2 sources — a closed one: absent,
+        closed as the caller's."""
+        return {fd: o.w for fd, o in self.by_fd.items()}
 
     def keep(self, kept: dict[str, Kept]) -> None:
         """Each Output's bytes into its stream's Kept."""
@@ -485,16 +485,53 @@ def caller_ignores(sigign: str | None) -> Collection[int]:
 
 
 def handed(ignored: Collection[int]) -> Callable[[], None]:
-    """The CLI's setup, in its process before exec: the signals its caller
-    ignores, ignored again — the shim catches them, to forward, or Python
-    reset them; and its death with the shim's, by SIGKILL too."""
+    """The CLI's setup, in its process before exec: the dispositions the
+    shim changed — to forward, to reap, Python's start — the caller's
+    again; and its death with the shim's, by SIGKILL too."""
     dies = proc.dies_with_parent()
 
     def setup() -> None:
-        for sig in ignored:
-            signal.signal(sig, signal.SIG_IGN)
+        for sig in (*FORWARDED, signal.SIGCHLD, signal.SIGPIPE,
+                    signal.SIGXFSZ):
+            signal.signal(sig, signal.SIG_IGN if sig in ignored
+                          else signal.SIG_DFL)
         dies()
     return setup
+
+
+def spawn(real: str, argv: list[str], fds: dict[int, int],
+          env: dict[bytes, bytes], setup: Callable[[], None]) -> int:
+    """The CLI's process, its PID: forked, signals blocked meanwhile — none
+    handled in it by the shim's handlers — `fds` dup'd in, setup run, the
+    caller's mask back, real exec'd. OSError: exec's, the CLI not run."""
+    r, w = os.pipe()  # close-on-exec: EOF once exec'd; else exec's errno
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+    try:
+        pid = os.fork()
+    except OSError:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        os.close(r)
+        os.close(w)
+        raise
+    if pid == 0:
+        try:
+            for fd, src in fds.items():
+                os.dup2(src, fd)
+            setup()
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            os.execve(real, argv, env)
+        except OSError as e:
+            os.write(w, str(e.errno).encode())
+        finally:
+            os._exit(CANNOT_RUN)
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    os.close(w)
+    with open(r, "rb") as f:
+        failed = f.read()
+    if failed:
+        os.waitpid(pid, 0)
+        raise OSError(int(failed), os.strerror(int(failed)))
+    return pid
 
 
 class Child:
@@ -503,21 +540,19 @@ class Child:
     ignores reaches it ignored, as without the shim — unless it handles
     it."""
 
-    def __init__(self, real: str, argv: list[str], stdout: int | None,
-                 stderr: int | None, ignored: Collection[int]):
+    def __init__(self, real: str, argv: list[str], fds: dict[int, int],
+                 ignored: Collection[int]):
         self.held: list[int] | None = []  # None once the CLI runs
+        self.returncode: int | None = None  # once reaped
         # SIGCHLD ignored, the kernel would reap the CLI, its status lost:
         # the shim's at its default — the CLI's, ignored still
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         for sig in FORWARDED:
             signal.signal(sig, self.forward)
         try:
-            # close_fds off: the caller's fds reach the CLI, e.g. a `<(...)`;
-            # the shim's own are close-on-exec
-            self.p = subprocess.Popen(argv, executable=real,
-                                      stdout=stdout, stderr=stderr,
-                                      env=environ(), close_fds=False,
-                                      preexec_fn=handed(ignored))
+            # the caller's fds reach the CLI, e.g. a `<(...)`; the shim's own
+            # are close-on-exec
+            self.pid = spawn(real, argv, fds, environ(), handed(ignored))
         except OSError as e:
             # not run: a signal held ends the shim, as before the CLI's
             # start — or, one its caller ignores, does nothing
@@ -529,7 +564,7 @@ class Child:
             raise NotRun(e) from e
         self.pidfd: int | None = None
         try:
-            self.pidfd = PIDFD_OPEN(self.p.pid) if PIDFD_OPEN else None
+            self.pidfd = PIDFD_OPEN(self.pid) if PIDFD_OPEN else None
         except OSError:
             pass
         held, self.held = self.held, None
@@ -546,19 +581,23 @@ class Child:
         try:
             if self.pidfd is not None and PIDFD_SEND:  # safe from PID reuse
                 PIDFD_SEND(self.pidfd, sig)
-            elif self.p.returncode is None:
-                os.kill(self.p.pid, sig)
+            elif self.returncode is None:
+                os.kill(self.pid, sig)
         except ProcessLookupError:
             pass
 
     def exited(self) -> bool:
-        return self.p.poll() is not None
+        if self.returncode is None:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode is not None
 
     @property
     def status(self) -> int:
         """Its exit status; negative: killed by that signal."""
-        assert self.p.returncode is not None
-        return self.p.returncode
+        assert self.returncode is not None
+        return self.returncode
 
 
 def run(real: str, argv: list[str], shut: Collection[int],
@@ -571,8 +610,7 @@ def run(real: str, argv: list[str], shut: Collection[int],
     kept = record.start(outputs.streams)
     outputs.keep(kept)
     try:
-        child = Child(real, argv, outputs.child_fd(1), outputs.child_fd(2),
-                      ignored)
+        child = Child(real, argv, outputs.child_fds(), ignored)
     except NotRun as e:
         msg = f"{argv[0]}: {e.why}\n".encode()
         emit(2, msg)
