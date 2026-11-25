@@ -23,7 +23,7 @@ import tracelog
 from tracelog import C2S, S2C, Direction
 
 
-def parse(line):
+def parse(line: bytes) -> Any:
     """A message as JSON, else as text."""
     try:
         return json.loads(line)
@@ -31,7 +31,8 @@ def parse(line):
         return line.decode("utf-8", "replace").rstrip("\n")
 
 
-def refusal(request, cap):
+def refusal(request: dict[str, Any], cap: int) -> dict[str, Any]:
+    """A tool error answering `request`, past the budget."""
     note = tracelog.exhausted(cap)
     return {"jsonrpc": "2.0", "id": request.get("id"),
             "result": {"content": [{"type": "text", "text": note}],
@@ -41,7 +42,7 @@ def refusal(request, cap):
 def end_as(status: int) -> NoReturn:
     """Exit with the server's status, at once: the requests thread may hold
     stdin's lock, which interpreter shutdown would trip over."""
-    os._exit(status if status >= 0 else 128 - status)
+    os._exit(tracelog.shell_status(status))
 
 
 def main() -> NoReturn:
@@ -61,7 +62,7 @@ def main() -> NoReturn:
             record["refused"] = True
         tracelog.append(args.trace, record)
 
-    def to_client(line):
+    def to_client(line: bytes) -> None:
         with lock:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
@@ -80,7 +81,7 @@ def main() -> NoReturn:
                 if not line.strip():
                     continue
                 msg = parse(line)
-                if isinstance(msg, dict) and msg.get("method") == "tools/call" \
+                if tracelog.is_tool_call(msg) \
                         and not tracelog.reserve(args.trace, args.name,
                                                  args.cap):
                     reply = refusal(msg, args.cap)

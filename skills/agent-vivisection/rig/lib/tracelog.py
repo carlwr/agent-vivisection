@@ -8,7 +8,16 @@ import fcntl
 import json
 import sys
 from pathlib import Path
-from typing import Any, Final, Literal, NotRequired, TypedDict, TypeVar, cast
+from typing import (
+    Any,
+    Final,
+    Literal,
+    NotRequired,
+    TypedDict,
+    TypeGuard,
+    TypeVar,
+    cast,
+)
 
 Stream = Literal["stdin", "stdout", "stderr"]
 # an MCP message's direction: client to server, back
@@ -80,6 +89,17 @@ def exhausted(cap: int) -> str:
     return f"invocation budget exhausted ({cap}/{cap}); refusing"
 
 
+def shell_status(returncode: int) -> int:
+    """A process's status as its shell reports it: a returncode, death by
+    signal N (returncode -N) as 128+N."""
+    return returncode if returncode >= 0 else 128 - returncode
+
+
+def is_tool_call(msg: Any) -> TypeGuard[dict[str, Any]]:
+    """Whether an MCP message is a `tools/call` request."""
+    return isinstance(msg, dict) and msg.get("method") == "tools/call"
+
+
 def read(trace: str | Path, strict: bool = False) -> list[dict[str, Any]]:
     """A trace's records; none if it is missing. A line that is not a JSON
     object raises if `strict`, else is skipped with a warning — the AUT can
@@ -127,6 +147,5 @@ def refused(records: list[Record]) -> list[Record]:
 
 def tool_calls(messages: list[Message]) -> list[Message]:
     """The MCP `tools/call` requests, refused ones included."""
-    return [m for m in messages if m.get("dir") == C2S
-            and isinstance(m.get("msg"), dict)
-            and m["msg"].get("method") == "tools/call"]
+    return [m for m in messages
+            if m.get("dir") == C2S and is_tool_call(m.get("msg"))]

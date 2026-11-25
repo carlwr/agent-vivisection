@@ -139,8 +139,7 @@ def invocation(caller: tracelog.Caller, ts: float,
     record: tracelog.Invocation = {
         "ts": ts, **caller, "stdin": ran.stdin.text(),
         "stdout": ran.stdout.text(), "stderr": ran.stderr.text(),
-        # by a signal: the shell's way
-        "exit": ran.status if ran.status >= 0 else 128 - ran.status}
+        "exit": tracelog.shell_status(ran.status)}
     if ran.refused:
         record["refused"] = True
     streams: dict[tracelog.Stream, Kept] = {
