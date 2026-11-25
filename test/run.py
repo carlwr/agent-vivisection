@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Rig self-test, offline: a scripted runner (no model, no API key) drives the
 shim — as the CLI's caller would see it: stdin, signals, argv[0], env —
-mcp-proxy, an MCP server's exit, budgets under concurrency, revoke,
---no-tools, timeout, interrupted turns, redaction, credential alternatives,
-the egress filter, work-dir seeds and copy-out in real containers, and
-checks every trace record against its schema. Needs docker and the base
-image; about a minute.
+mcp-proxy, an MCP server's exit, its death with the proxy's, budgets under
+concurrency, revoke, --no-tools, timeout, interrupted turns, redaction,
+credential alternatives, the egress filter, work-dir seeds and copy-out in
+real containers, and checks every trace record against its schema. Needs
+docker and the base image; about a minute.
 
 Usage: run.py [--keep DIR]   (keeps the session dirs, e.g. for a look)
 """
@@ -225,6 +225,7 @@ def main(tmp):
     egress(tmp, base, turn)
     alternatives(tmp, base, turn)
     exec_cmd()
+    proxy_death()
     refusals(tmp, base, s2)
     schemas(tmp)
 
@@ -602,6 +603,26 @@ def exec_cmd():
                            "name=^aut-rig-exec-"],
                           capture_output=True, text=True).stdout
     check(not left.strip(), "exec: container removed")
+
+
+def proxy_death():
+    """mcp-proxy killed outright (SIGKILL): its server, one that ignores
+    EOF, dies with it."""
+    script = """
+        /opt/rig/bin/python3 /opt/rig/lib/mcp-proxy.py --name x \\
+          --trace /tmp/t.jsonl -- sleep 3001 </dev/null &
+        p=$!
+        until ps -eo args | grep -qx 'sleep 3001'; do sleep 0.05; done
+        kill -KILL $p
+        i=0
+        while ps -eo args | grep -qx 'sleep 3001' && [ $i -lt 50 ]; do
+          i=$((i + 1)); sleep 0.1
+        done
+        ps -eo args | grep -cx 'sleep 3001'
+    """
+    r = rig("exec", "--", "timeout", "60", "sh", "-c", script)
+    check(r.stdout.strip() == "0",
+          "mcp-proxy killed: its server killed with it")
 
 
 def refusals(tmp, base, existing):

@@ -62,6 +62,7 @@ import time
 from collections.abc import Callable, Collection, Iterable
 from typing import Any, NamedTuple, NoReturn, Protocol, cast
 
+import proc
 import tracelog
 
 NOT_FOUND, CANNOT_RUN = 127, 126  # the shell's exit statuses
@@ -76,7 +77,6 @@ FORWARDED = sorted(signal.valid_signals() - {
     signal.SIGCHLD, signal.SIGPIPE, signal.SIGXFSZ, signal.SIGXCPU,
     signal.SIGSEGV, signal.SIGBUS, signal.SIGFPE, signal.SIGILL,
     signal.SIGTRAP, signal.SIGSYS})
-PR_SET_PDEATHSIG = 1  # prctl(2)
 # once the CLI exits, what its children write is recorded until they idle
 # this long, or this long in all
 QUIET_S, DRAIN_S = 0.1, 2.0
@@ -460,30 +460,10 @@ class ReadSource:
         return data
 
 
-def libc(name: str, restype: type, *argtypes: type
-         ) -> Callable[..., int] | None:
-    """A libc call Python lacks, by ctypes, raising OSError on failure;
-    None where libc lacks it."""
-    try:
-        f = getattr(ctypes.CDLL(None, use_errno=True), name)
-    except (OSError, AttributeError):
-        return None
-    f.argtypes = argtypes
-    f.restype = restype
-
-    def call(*args: int) -> int:
-        got = f(*args)
-        if got < 0:
-            e = ctypes.get_errno()
-            raise OSError(e, os.strerror(e))
-        return got
-    return call
-
-
 def tee_func() -> Tee | None:
     """tee(2), non-blocking; None where libc lacks it."""
-    f = libc("tee", ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int,
-             ctypes.c_size_t, ctypes.c_uint)
+    f = proc.libc("tee", ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int,
+                  ctypes.c_size_t, ctypes.c_uint)
     return None if f is None \
         else lambda src, dst, n: f(src, dst, n, 2)  # SPLICE_F_NONBLOCK
 
@@ -639,17 +619,13 @@ def environ() -> dict[bytes, bytes]:
 def handed(ignored: Collection[int]) -> Callable[[], None]:
     """The CLI's setup, in its process before exec: the signals its caller
     ignores, ignored again — the shim catches them, to forward; and its
-    death with the shim's (PDEATHSIG), the shim's death by SIGKILL too."""
-    prctl = libc("prctl", ctypes.c_int, ctypes.c_int, ctypes.c_ulong)
-    shim = os.getpid()
+    death with the shim's, by SIGKILL too."""
+    dies = proc.dies_with_parent()
 
     def setup() -> None:
         for sig in ignored:
             signal.signal(sig, signal.SIG_IGN)
-        if prctl:
-            prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
-            if os.getppid() != shim:  # gone already
-                os.kill(os.getpid(), signal.SIGKILL)
+        dies()
     return setup
 
 

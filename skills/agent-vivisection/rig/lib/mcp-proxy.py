@@ -3,7 +3,8 @@
 newline-delimited JSON-RPC both ways and appends every message to a JSONL
 trace. Past the budget, a `tools/call` is answered with a tool error instead.
 Exits with the server — its status; killed by signal N: 128+N — so its
-client sees the server's exit, a crash too.
+client sees the server's exit, a crash too; the server dies with it, killed
+outright too.
 
 Usage: mcp-proxy.py --name NAME --trace FILE [--cap N] -- SERVER [ARGS...]
 
@@ -19,6 +20,7 @@ import threading
 import time
 from typing import Any, NoReturn
 
+import proc
 import tracelog
 from tracelog import C2S, S2C, Direction
 
@@ -68,9 +70,12 @@ def main() -> NoReturn:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
 
+    # Popen first, on the main thread: PDEATHSIG watches the thread that
+    # forks, and preexec_fn is unsafe once threads run
     with open(f"{args.trace}.{args.name}.stderr", "ab") as err:
         server = subprocess.Popen(args.server, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=err)
+                                  stdout=subprocess.PIPE, stderr=err,
+                                  preexec_fn=proc.dies_with_parent())
     to_server, from_server = server.stdin, server.stdout
     assert to_server and from_server  # PIPEs
 
