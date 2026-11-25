@@ -599,6 +599,8 @@ def die_by(sig: int) -> NoReturn:
         signal.signal(sig, signal.SIG_DFL)
     except OSError:  # uncatchable, SIGKILL: default already
         pass
+    # one the caller blocks — the CLI unblocked it — pending else
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, [sig])
     os.kill(os.getpid(), sig)
     sys.exit(128 + sig)  # a signal not fatal by default
 

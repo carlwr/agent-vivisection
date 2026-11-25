@@ -80,6 +80,7 @@ for op, arg in plan["ops"]:
             data = data[os.write(1 if op == "out" else 2, data):]
 end, arg = plan["end"]
 if end == "signal":  # delivered before kill() returns — unless ignored
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, [arg])  # a caller's block
     os.kill(os.getpid(), arg)
 sys.exit(arg)
 """
