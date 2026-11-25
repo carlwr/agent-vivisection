@@ -52,6 +52,7 @@ if sys.version_info < (3, 11):
              f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(LIB))  # the modules below
 import tracelog
+from runner import dig
 from session import SessionDir, read_json
 
 HELP_FLAGS = ("--help", "-h")
@@ -105,8 +106,21 @@ def informed(calls: list[Call], sub: str | None = None) -> list[str]:
     return [c.line for c in calls if c.ts > start and attempt(c)]
 
 
-def tool_name(record: tracelog.Message) -> Any:
-    return (record["msg"].get("params") or {}).get("name")
+def tool_name(record: tracelog.Message) -> str | None:
+    name = dig(record["msg"], "params", "name")
+    return name if isinstance(name, str) else None
+
+
+def request_id(msg: Any) -> str | int | None:
+    rid = dig(msg, "id")
+    return rid if isinstance(rid, (str, int)) else None
+
+
+def text_chars(content: Any) -> int:
+    if not isinstance(content, list):
+        return 0
+    return sum(len(c["text"]) for c in content
+               if isinstance(c, dict) and isinstance(c.get("text"), str))
 
 
 def cli_signals(calls: list[Call], chars: int) -> dict[str, Any]:
@@ -139,16 +153,10 @@ def by_cli(records: list[tracelog.Invocation]) -> dict[str, Any]:
 def result_chars(records: list[tracelog.Message],
                  calls: list[tracelog.Message]) -> int:
     """Text content of the results answering these tools/call requests."""
-    ids = {r["msg"].get("id") for r in calls}
-    total = 0
-    for r in records:
-        msg = r.get("msg")
-        if r.get("dir") == tracelog.S2C and isinstance(msg, dict) \
-                and msg.get("id") in ids:
-            content = (msg.get("result") or {}).get("content") or []
-            total += sum(len(c.get("text") or "") for c in content
-                         if isinstance(c, dict))
-    return total
+    ids = {request_id(r["msg"]) for r in calls} - {None}
+    return sum(text_chars(dig(r["msg"], "result", "content"))
+               for r in records
+               if r["dir"] == tracelog.S2C and request_id(r["msg"]) in ids)
 
 
 def priced(prices: dict[str, dict[str, float]], models: Iterable[Any],

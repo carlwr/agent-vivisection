@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Self-test MCP server, stdio: tool `echo` returns its `text`; tool `exit`
-exits the server — a crash, as its client sees it. Its first stdout line is
-no JSON-RPC: a banner, as some servers print."""
+"""Self-test MCP server, stdio: tool `echo` returns its `text` — `raw`: its
+reply line not UTF-8, `\\xff` after the text; tool `exit` exits the server
+— a crash, as its client sees it. Its first stdout line is no JSON-RPC: a
+banner, as some servers print."""
 import json
 import sys
 
 TOOLS = [{"name": "echo", "description": "Return the text.",
           "inputSchema": {"type": "object",
-                          "properties": {"text": {"type": "string"}},
+                          "properties": {"text": {"type": "string"},
+                                         "raw": {"type": "boolean"}},
                           "required": ["text"]}},
          {"name": "exit", "description": "Exit the server.",
           "inputSchema": {"type": "object", "properties": {}}}]
@@ -24,7 +26,8 @@ def result(method, params):
     if method == "tools/call":
         if params["name"] == "exit":
             sys.exit(3)
-        text = params["arguments"].get("text", "")
+        args = params["arguments"]
+        text = args.get("text", "") + ("\udcff" if args.get("raw") else "")
         return {"content": [{"type": "text", "text": text}]}
     return None
 
@@ -41,4 +44,6 @@ for line in sys.stdin:
         reply["error"] = {"code": -32601, "message": f"no method {method}"}
     else:
         reply["result"] = r
-    print(json.dumps(reply), flush=True)
+    line = json.dumps(reply, ensure_ascii=False)
+    sys.stdout.buffer.write(line.encode("utf-8", "surrogateescape") + b"\n")
+    sys.stdout.flush()

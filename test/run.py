@@ -35,42 +35,8 @@ from session import Session, SessionDir, TurnDir, read_json
 
 SECRET = "rig-test-secret-0451"  # the runner's credential
 EXTRA = "extra-credential-0451"  # forwarded with --env
-TYPES = {"object": dict, "array": list, "string": str, "integer": int,
-         "number": (int, float), "boolean": bool}
-KEYWORDS = {"$schema", "title", "description", "type", "required",
-            "properties", "additionalProperties", "items", "minItems", "enum",
-            "const"}
 fails = []
 last_stderr = ""  # the last rig call's, for failure reports
-
-
-def valid(x, schema):
-    """x against a JSON Schema: the draft-07 keywords the trace schemas use;
-    any other keyword fails loudly, so a schema edit can't pass unchecked."""
-    unknown = set(schema) - KEYWORDS
-    assert not unknown, f"validator lacks: {unknown}"
-    t = schema.get("type")
-    if t and (not isinstance(x, TYPES[t])
-              or isinstance(x, bool) and t != "boolean"):
-        return False
-    if "const" in schema:
-        const = schema["const"]
-        if type(x) is not type(const) or x != const:
-            return False
-    if "enum" in schema and x not in schema["enum"]:
-        return False
-    if isinstance(x, dict):
-        props = schema.get("properties", {})
-        if not set(schema.get("required", [])) <= set(x):
-            return False
-        if schema.get("additionalProperties") is False \
-                and not set(x) <= set(props):
-            return False
-        return all(valid(v, props[k]) for k, v in x.items() if k in props)
-    if isinstance(x, list):
-        return len(x) >= schema.get("minItems", 0) \
-            and all(valid(v, schema.get("items", {})) for v in x)
-    return True
 
 
 def check(ok, what):
@@ -418,7 +384,8 @@ def interrupts(tmp, base, turn):
 
 def mcp_exit(tmp, base, turn):
     """An MCP server's exit reaches its client at once — the proxy exits
-    with it; its banner line, traced, skipped by the client."""
+    with it; its banner line, traced, skipped by the client; a reply not
+    UTF-8, read with the bytes replaced."""
     s = SessionDir(tmp / "s11")
     r = rig("start", s.path, *base, "--mcp", f"echo={T / 'mcp-server.py'}")
     check(r.returncode == 0, "start: MCP server exit")
@@ -426,14 +393,19 @@ def mcp_exit(tmp, base, turn):
         return
     t = turn(s, r"""
         print(mcp("echo", "echo", text="before"))
+        print(ascii(mcp("echo", "echo", text="raw", raw=True)))
         print(mcp("echo", "exit"))
     """, "--timeout", "60")
-    banner = [x for x in messages(t.dir.mcp_trace) if x["msg"] == "echo server "
-              "ready"]
+    msgs = messages(t.dir.mcp_trace)
+    banner = [x for x in msgs if x["msg"] == "echo server ready"]
+    raw = [x for x in msgs if "raw\ufffd" in json.dumps(x["msg"],
+                                                       ensure_ascii=False)]
     check(t.rc == 0 and t.final.splitlines() == [
-              "before", "ERROR: MCP server closed"]
-          and t.stats["wall_s"] < 20 and len(banner) == 1,
-          "MCP: a server's exit reaches the client; a banner line skipped")
+              "before", "'raw\\ufffd'", "ERROR: MCP server closed"]
+          and t.stats["wall_s"] < 20 and len(banner) == 1
+          and len(raw) == 1 and isinstance(raw[0]["msg"], dict),
+          "MCP: a server's exit reaches the client; a banner line skipped; "
+          "a reply not UTF-8 read, and traced as JSON")
     rig("stop", s.path)
 
 
@@ -638,8 +610,8 @@ def refusals(tmp, base, existing):
 
 def schemas(tmp):
     """Every trace record the test made matches its schema."""
-    schema = {n: read_json(LIB / f"{n}.schema.json")
-              for n in ("trace", "mcp-trace")}
+    schema = {n: tracelog.schema_of(n) for n in ("trace", "mcp-trace")}
+    valid = tracelog.valid
     records = [(f.name.removesuffix(".jsonl"), x)
                for f in tmp.glob("*/turn-*/*trace.jsonl") for x in trace(f)]
     check({n for n, _ in records} == set(schema)

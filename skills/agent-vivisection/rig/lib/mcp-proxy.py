@@ -24,11 +24,12 @@ from tracelog import C2S, S2C, Direction
 
 
 def parse(line: bytes) -> Any:
-    """A message as JSON, else as text."""
+    """A message as JSON, else as text; bytes not UTF-8 replaced."""
+    text = line.decode("utf-8", "replace")
     try:
-        return json.loads(line)
+        return json.loads(text)
     except ValueError:
-        return line.decode("utf-8", "replace").rstrip("\n")
+        return text.rstrip("\n")
 
 
 def refusal(request: dict[str, Any], cap: int) -> dict[str, Any]:

@@ -302,11 +302,12 @@ class Mcp:
         raise RuntimeError("MCP server closed")
 
     def messages(self) -> Iterator[dict[str, Any]]:
-        """The server's JSON-RPC messages; other stdout lines — a banner, a
-        stray log line — skipped, as agent CLIs' clients do."""
+        """The server's JSON-RPC messages, bytes not UTF-8 replaced; other
+        stdout lines — a banner, a stray log line — skipped, as agent CLIs'
+        clients do."""
         for line in self.stdout:
             try:
-                msg = json.loads(line)
+                msg = json.loads(line.decode("utf-8", "replace"))
             except ValueError:
                 continue
             if isinstance(msg, dict):

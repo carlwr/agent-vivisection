@@ -2,15 +2,18 @@
 """Property tests (Hypothesis): no model, no API. On the host: trace
 records' JSONL round trip, mcp-proxy passing lines through both ways and
 ending as its server does, credential redaction, session.json's round trip,
-transcripts read leniently, the egress filter's request lines and host
-rules; the scripts' merge over turns, intervals, sign test and tables. In
+transcripts read leniently, traces the AUT wrote to, the egress filter's
+request lines and host rules; the scripts' merge over turns, intervals, sign
+test and tables. In
 the rig's base image: the shim — test/shim-props.py. Needs docker, the base
 image, and uv: it installs the locked Hypothesis for the image's Python —
 from PyPI on a cold cache. About 30 seconds.
 
 Usage: props.py
 """
+import contextlib
 import importlib.util
+import io
 import json
 import platform
 import random
@@ -38,7 +41,7 @@ if sys.version_info < (3, 11):
 sys.path[:0] = [str(LIB), str(RIG)]  # the modules below
 import tracelog
 from rig import AUT_LIMITS, BASE, CONTAINER_PREFIX, REDACTED, SHIM, scrub
-from session import Egress, Session, SessionDir, Tool, jsonl
+from session import Egress, Session, SessionDir, Tool, TurnDir, jsonl
 
 PY = [sys.executable, "-E", "-s"]  # as the rig runs its lib
 PROXY = LIB / "mcp-proxy.py"
@@ -208,6 +211,64 @@ def session_round_trip(session: Session):
         sdir = SessionDir(Path(d))
         session.save(sdir)
         assert Session.load(sdir) == session
+
+
+finite = st.floats(0, 2e9)
+invocation_records = st.fixed_dictionaries(
+    {"ts": finite, "argv": st.lists(plain, min_size=1, max_size=3),
+     "cwd": plain, "pid": st.integers(0, 1 << 22),
+     "ppid": st.integers(0, 1 << 22), "parent_cmd": plain, "stdin": plain,
+     "stdout": plain, "stderr": plain, "exit": st.integers(0, 255)},
+    optional={"refused": st.just(True),
+              "truncated": st.lists(st.sampled_from(["stdin", "stdout",
+                                                     "stderr"]),
+                                    min_size=1, max_size=3)})
+# JSON-RPC as an odd client or server may send it: any shape where a field
+# is read
+odd_rpc = st.fixed_dictionaries({}, optional={
+    "id": plain_json, "method": st.just("tools/call") | plain,
+    "params": plain_json | st.fixed_dictionaries(
+        {}, optional={"name": plain_json}),
+    "result": plain_json | st.fixed_dictionaries({}, optional={
+        "content": plain_json | st.lists(st.fixed_dictionaries(
+            {}, optional={"type": plain_json, "text": plain_json}),
+            max_size=3)})})
+message_records = st.fixed_dictionaries(
+    {"ts": finite, "server": plain,
+     "dir": st.sampled_from([tracelog.C2S, tracelog.S2C]),
+     "msg": odd_rpc | plain_json})
+
+
+def written(genuine: st.SearchStrategy, schema: str) -> st.SearchStrategy:
+    """Trace lines: genuine records (True), and objects the AUT wrote."""
+    fields = [*tracelog.schema_of(schema)["properties"], "x"]
+    junk = st.dictionaries(st.sampled_from(fields), plain_json,
+                           max_size=len(fields))
+    return st.lists(genuine.map(lambda r: (True, r))
+                    | junk.map(lambda r: (False, r)), max_size=6)
+
+
+@settings(max_examples=300)
+@given(written(invocation_records, "trace"),
+       written(message_records, "mcp-trace"))
+def tampered_traces(invocations: list[tuple[bool, dict[str, Any]]],
+                    messages: list[tuple[bool, dict[str, Any]]]):
+    """Traces the AUT wrote to: their genuine records read, only valid ones,
+    the turn still summarized."""
+    with tempfile.TemporaryDirectory() as d:
+        td = TurnDir(Path(d))
+        for f, lines in ((td.trace, invocations),
+                         (td.mcp_trace, messages)):
+            f.write_text("".join(json.dumps(r) + "\n" for _, r in lines))
+        with contextlib.redirect_stderr(io.StringIO()):
+            got = {"trace": tracelog.invocations(td.trace),
+                   "mcp-trace": tracelog.messages(td.mcp_trace)}
+            summarize.summary(SessionDir(Path(d)), {}, td, None)
+    for name, lines in (("trace", invocations), ("mcp-trace", messages)):
+        records: list[Any] = got[name]
+        assert all(r in records for genuine, r in lines if genuine)
+        assert all(tracelog.valid(r, tracelog.schema_of(name))
+                   for r in records)
 
 
 # strings as a lax runner writes them: raw control characters, separators
@@ -418,7 +479,8 @@ def check(test):
 if __name__ == "__main__":
     print(f"host: Python {platform.python_version()}", flush=True)
     for test in (trace_round_trip, mcp_passthrough, mcp_server_end,
-                 redaction, session_round_trip, transcript_lines,
+                 redaction, session_round_trip, tampered_traces,
+                 transcript_lines,
                  egress_request_line, egress_connect, egress_rules,
                  session_merge, rate_interval, sign_test, markdown_table,
                  shim_props):

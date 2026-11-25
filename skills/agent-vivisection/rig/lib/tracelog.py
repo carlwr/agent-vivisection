@@ -1,12 +1,14 @@
 """Trace logs and invocation budgets: written by the shim and mcp-proxy, read
 by the rig and summarize. Records: trace.schema.json (Invocation),
-mcp-trace.schema.json (Message) — the self-test holds the types to them.
+mcp-trace.schema.json (Message) — the self-test holds the types to them, and
+typed reads the records.
 
 Writers take an exclusive lock on the file they write: concurrent
 invocations neither tear records nor overspend a budget."""
 import fcntl
 import json
 import sys
+from functools import cache
 from pathlib import Path
 from typing import (
     Any,
@@ -100,10 +102,11 @@ def is_tool_call(msg: Any) -> TypeGuard[dict[str, Any]]:
     return isinstance(msg, dict) and msg.get("method") == "tools/call"
 
 
-def read(trace: str | Path, strict: bool = False) -> list[dict[str, Any]]:
+def read(trace: str | Path, strict: bool = False,
+         schema: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """A trace's records; none if it is missing. A line that is not a JSON
-    object raises if `strict`, else is skipped with a warning — the AUT can
-    write to its traces."""
+    object, or not valid against `schema`, raises if `strict`, else is
+    skipped with a warning — the AUT can write to its traces."""
     try:
         lines = Path(trace).read_bytes().splitlines()
     except FileNotFoundError:
@@ -114,10 +117,11 @@ def read(trace: str | Path, strict: bool = False) -> list[dict[str, Any]]:
             record = json.loads(line)
         except ValueError:
             record = None
-        if isinstance(record, dict):
+        if isinstance(record, dict) and (schema is None
+                                         or valid(record, schema)):
             records.append(record)
         elif strict:
-            raise ValueError(f"{trace}: not a JSON object: {line[:80]!r}")
+            raise ValueError(f"{trace}: not a valid record: {line[:80]!r}")
         else:
             bad += 1
     if bad:
@@ -126,15 +130,55 @@ def read(trace: str | Path, strict: bool = False) -> list[dict[str, Any]]:
     return records
 
 
-# Typed reads: each record as its schema has it, checked only as an object
-# — the AUT can write to its traces.
-
 def invocations(trace: str | Path, strict: bool = False) -> list[Invocation]:
-    return cast(list[Invocation], read(trace, strict))
+    return cast(list[Invocation], read(trace, strict, schema_of("trace")))
 
 
 def messages(trace: str | Path, strict: bool = False) -> list[Message]:
-    return cast(list[Message], read(trace, strict))
+    return cast(list[Message], read(trace, strict, schema_of("mcp-trace")))
+
+
+@cache
+def schema_of(name: str) -> dict[str, Any]:
+    return json.loads(Path(__file__).with_name(f"{name}.schema.json")
+                      .read_text())
+
+
+TYPES = {"object": dict, "array": list, "string": str, "integer": int,
+         "number": (int, float), "boolean": bool}
+KEYWORDS = {"$schema", "title", "description", "type", "required",
+            "properties", "additionalProperties", "items", "minItems", "enum",
+            "const"}
+
+
+def valid(x: Any, schema: dict[str, Any]) -> bool:
+    """x against a JSON Schema: the draft-07 keywords the trace schemas use;
+    another keyword raises, so a schema edit can't pass unchecked."""
+    unknown = set(schema) - KEYWORDS
+    if unknown:
+        raise ValueError(f"schema keywords unsupported: {unknown}")
+    t = schema.get("type")
+    if t and (not isinstance(x, TYPES[t])
+              or isinstance(x, bool) and t != "boolean"):
+        return False
+    if "const" in schema:
+        const = schema["const"]
+        if type(x) is not type(const) or x != const:
+            return False
+    if "enum" in schema and x not in schema["enum"]:
+        return False
+    if isinstance(x, dict):
+        props = schema.get("properties", {})
+        if not set(schema.get("required", [])) <= set(x):
+            return False
+        if schema.get("additionalProperties") is False \
+                and not set(x) <= set(props):
+            return False
+        return all(valid(v, props[k]) for k, v in x.items() if k in props)
+    if isinstance(x, list):
+        return len(x) >= schema.get("minItems", 0) \
+            and all(valid(v, schema.get("items", {})) for v in x)
+    return True
 
 
 def ran(records: list[Record]) -> list[Record]:
