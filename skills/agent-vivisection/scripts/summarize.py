@@ -27,8 +27,9 @@ USD per 1M tokens; a model as given to `rig start`, else as usage.json
 reports it; null: not listed.
 
 --sessions: one record per session instead — identity and labels; turns;
-exits; faults, all turns'; the rest merged over turns: numbers added, lists
-joined, dicts merged key by key, true if any turn's is.
+exits and interrupted, a value per turn; faults, all turns'; the rest merged
+over turns: numbers added, lists joined, dicts merged key by key, true if any
+turn's is.
 
 Post-help calls are informed attempts: what an AUT tries given the docs.
 Pre-help calls are guesses; an AUT that never asks for help leaves little
@@ -40,6 +41,7 @@ import json
 import shlex
 import sys
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -69,16 +71,16 @@ class Call:
     stderr: str
 
     @property
-    def line(self):
+    def line(self) -> str:
         return shlex.join(self.argv)
 
     @property
-    def sub(self):
+    def sub(self) -> str | None:
         """The first non-flag arg; None if there is none."""
         return next((x for x in self.argv[1:] if not x.startswith("-")), None)
 
     @property
-    def help(self):
+    def help(self) -> str | None:
         """None: not a help call; "": top-level help; else the subcommand's."""
         args = self.argv[1:]
         if args[:1] == ["help"]:
@@ -88,7 +90,7 @@ class Call:
         return None
 
 
-def informed(calls, sub=None):
+def informed(calls: list[Call], sub: str | None = None) -> list[str]:
     """The calls after the first help call, help calls dropped — of `sub`,
     after its own first help call, if given."""
     def boundary(c):
@@ -103,11 +105,11 @@ def informed(calls, sub=None):
     return [c.line for c in calls if c.ts > start and attempt(c)]
 
 
-def tool_name(record: tracelog.Message):
+def tool_name(record: tracelog.Message) -> Any:
     return (record["msg"].get("params") or {}).get("name")
 
 
-def cli_signals(calls, chars):
+def cli_signals(calls: list[Call], chars: int) -> dict[str, Any]:
     """One CLI's calls, in time order, as its `cli` entry."""
     helps = {c.help for c in calls if c.help is not None}
     return {
@@ -122,9 +124,10 @@ def cli_signals(calls, chars):
     }
 
 
-def by_cli(records: list[tracelog.Invocation]):
+def by_cli(records: list[tracelog.Invocation]) -> dict[str, Any]:
     """The trace's records that ran, as {CLI name: its `cli` entry}."""
-    calls, chars = {}, Counter()
+    calls: dict[str, list[Call]] = {}
+    chars: Counter[str] = Counter()
     for r in sorted(tracelog.ran(records), key=lambda r: r["ts"]):
         name = r["argv"][0]
         calls.setdefault(name, []).append(
@@ -134,7 +137,7 @@ def by_cli(records: list[tracelog.Invocation]):
 
 
 def result_chars(records: list[tracelog.Message],
-                 calls: list[tracelog.Message]):
+                 calls: list[tracelog.Message]) -> int:
     """Text content of the results answering these tools/call requests."""
     ids = {r["msg"].get("id") for r in calls}
     total = 0
@@ -148,7 +151,8 @@ def result_chars(records: list[tracelog.Message],
     return total
 
 
-def priced(prices, models, usage):
+def priced(prices: dict[str, dict[str, float]], models: Iterable[Any],
+           usage: dict[str, Any]) -> float | None:
     """USD at the first listed model's prices; None if none is listed."""
     rate = next((prices[m] for m in models if m in prices), None)
     if rate is None:
@@ -181,32 +185,34 @@ def summary(sdir, session, td, prices):
     }
 
 
-def merged(a, b) -> Any:
-    """Two turns' values as one: numbers added, lists joined, dicts merged
-    key by key, booleans or'ed; unequal strings: None."""
-    if a is None or b is None:
-        return b if a is None else a
-    if isinstance(a, dict) and isinstance(b, dict):
-        return {k: merged(a.get(k), b.get(k)) for k in {**a, **b}}
-    if isinstance(a, bool) or isinstance(b, bool):
-        return bool(a or b)
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return a + b
-    if isinstance(a, list) and isinstance(b, list):
-        return a + b
-    return a if a == b else None
+def merged(values: list[Any]) -> Any:
+    """Turns' values as one, missing ones (None) left out: numbers added,
+    lists joined, dicts merged key by key, booleans or'ed; else the value
+    they share — None if they differ."""
+    present = [v for v in values if v is not None]
+    if not present:
+        return None
+    if all(isinstance(v, dict) for v in present):
+        keys = dict.fromkeys(k for v in present for k in v)
+        return {k: merged([v.get(k) for v in present]) for k in keys}
+    if any(isinstance(v, bool) for v in present):
+        return any(present)
+    if all(isinstance(v, (int, float)) for v in present):
+        return sum(present)
+    if all(isinstance(v, list) for v in present):
+        return [x for v in present for x in v]
+    return present[0] if all(v == present[0] for v in present) else None
 
 
-def per_session(turns):
+def per_session(turns: list[dict[str, Any]]) -> dict[str, Any]:
     """A session's turn records as one."""
     rec = {k: turns[0][k] for k in HEAD}
     rec.update(turns=len(turns), exits=[t.get("exit") for t in turns],
+               interrupted=[t.get("interrupted") for t in turns],
                faults=sorted({f for t in turns for f in t["faults"]}))
-    rest = {}
-    for t in turns:
-        body = {k: v for k, v in t.items()
-                if k not in (*rec, "turn", "exit", "tools")}
-        rest = merged(rest, body)
+    rest = merged([{k: v for k, v in t.items()
+                    if k not in (*rec, "turn", "exit", "tools")}
+                   for t in turns])
     if rest.get("wall_s") is not None:
         rest["wall_s"] = round(rest["wall_s"], 1)
     return {**rec, **rest}

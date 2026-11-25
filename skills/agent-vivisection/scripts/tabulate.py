@@ -33,14 +33,17 @@ import json
 import statistics
 import sys
 from collections import defaultdict
+from dataclasses import asdict, dataclass
 from math import comb, fsum, sqrt
+from typing import Any
 
 Z95 = 1.96
 AGGREGATES = {"median": statistics.median, "mean": statistics.mean,
               "sum": fsum}
+NONE = "–"  # a cell with no value
 
 
-def get(row, path):
+def get(row: Any, path: str) -> Any:
     for part in path.split("."):
         if not isinstance(row, dict) or part not in row:
             return None
@@ -48,7 +51,7 @@ def get(row, path):
     return row
 
 
-def fields(arg):
+def fields(arg: str | None) -> list[str]:
     return [f for f in arg.split(",") if f] if arg else []
 
 
@@ -73,7 +76,8 @@ def order(key):
     return tuple(one(v) for v in key)
 
 
-def wilson(k, n):
+def wilson(k: int, n: int) -> tuple[float, float] | tuple[None, None]:
+    """The Wilson 95% interval of k successes in n."""
     if not n:
         return None, None
     p = k / n
@@ -83,7 +87,7 @@ def wilson(k, n):
     return max(0.0, mid - half), min(1.0, mid + half)
 
 
-def sign_p(a, b):
+def sign_p(a: int, b: int) -> float | None:
     """Two-sided exact binomial p for discordant counts a vs b."""
     n = a + b
     if not n:
@@ -92,15 +96,33 @@ def sign_p(a, b):
     return min(1.0, 2 * tail)
 
 
-def num(x):
-    return f"{x:.4g}" if x is not None else "–"
+@dataclass
+class Rate:
+    """A --rate cell: k of n rows with the field truthy."""
+
+    k: int
+    n: int
+
+    def text(self) -> str:
+        lo, hi = wilson(self.k, self.n)
+        if lo is None or hi is None:  # n == 0
+            return NONE
+        return (f"{100 * self.k / self.n:.0f}% {self.k}/{self.n} "
+                f"[{100 * lo:.0f}–{100 * hi:.0f}]")
 
 
-def rate_cell(k, n):
-    lo, hi = wilson(k, n)
-    if lo is None or hi is None:  # n == 0
-        return "–"
-    return f"{100 * k / n:.0f}% {k}/{n} [{100 * lo:.0f}–{100 * hi:.0f}]"
+@dataclass
+class Stat:
+    """A --median, --mean or --sum cell, over the n rows with the field a
+    number; `short`: fewer than the group's rows."""
+
+    value: float | None
+    n: int
+    short: bool
+
+    def text(self) -> str:
+        value = NONE if self.value is None else f"{self.value:.4g}"
+        return value + (f" (n {self.n})" if self.short else "")
 
 
 def groups(rows, by):
@@ -110,47 +132,53 @@ def groups(rows, by):
     return sorted(g.items(), key=lambda kv: order(kv[0]))
 
 
-def metrics(rs, args):
-    """The rows' --rate / --median / --mean / --sum aggregates, by column
-    name."""
-    rec = {}
-    for f in args.rate:
-        vals = [bool(v) for r in rs if (v := get(r, f)) is not None]
-        rec[f"rate:{f}"] = {"k": sum(vals), "n": len(vals)}
-    for stat, aggregate in AGGREGATES.items():
-        for f in getattr(args, stat):
+def asked(args: argparse.Namespace) -> list[tuple[str, str]]:
+    """The aggregates asked for, as (rate | median | mean | sum, field), in
+    column order."""
+    return [(kind, f) for kind in ("rate", *AGGREGATES)
+            for f in getattr(args, kind)]
+
+
+def metrics(rs: list[Any], aggregates: list[tuple[str, str]]
+            ) -> dict[str, Rate | Stat]:
+    """The rows' aggregates, by column name."""
+    rec: dict[str, Rate | Stat] = {}
+    for kind, f in aggregates:
+        if kind == "rate":
+            flags = [bool(v) for r in rs if (v := get(r, f)) is not None]
+            rec[f"rate:{f}"] = Rate(sum(flags), len(flags))
+        else:
             vals = [v for r in rs if isinstance(v := get(r, f), (int, float))
                     and not isinstance(v, bool)]
-            agg = aggregate(vals) if vals else None
-            rec[f"{stat}:{f}"] = {"value": agg, "n": len(vals),
-                                  "short": len(vals) < len(rs)}
+            rec[f"{kind}:{f}"] = Stat(AGGREGATES[kind](vals) if vals else None,
+                                      len(vals), len(vals) < len(rs))
     return rec
 
 
 def group_table(rows, args):
     by = fields(args.by)
     return by, [dict(zip(by, key, strict=True), n=len(rs),
-                     **metrics(rs, args))
+                     **metrics(rs, asked(args)))
                 for key, rs in groups(rows, by)]
 
 
 def pivot_table(rows, args):
-    by, cols = fields(args.by), fields(args.cols)
-    if len(args.rate) + sum(len(getattr(args, s)) for s in AGGREGATES) > 1:
+    by, cols, aggregates = fields(args.by), fields(args.cols), asked(args)
+    if len(aggregates) > 1:
         sys.exit("tabulate: --cols takes at most one --rate, --median, "
                  "--mean, --sum")
 
     def value(rs):
         if not rs:
             return None
-        found = metrics(rs, args)
+        found = metrics(rs, aggregates)
         return next(iter(found.values())) if found else len(rs)
 
     def level(r):
         return levels_of(r, cols)
 
     levels = sorted({level(r) for r in rows}, key=order)
-    names = [" / ".join("–" if v is None else str(v) for v in k)
+    names = [" / ".join(NONE if v is None else str(v) for v in k)
              for k in levels]
 
     def line(head, rs):
@@ -202,24 +230,30 @@ def pair_table(rows, args):
     return by, out
 
 
-def cell(v):
-    if isinstance(v, dict) and "k" in v:
-        return rate_cell(v["k"], v["n"])
-    if isinstance(v, dict):
-        return num(v["value"]) + (f" (n {v['n']})" if v["short"] else "")
+def cell(v: Any) -> str:
+    if isinstance(v, (Rate, Stat)):
+        return v.text()
     if isinstance(v, float):
         return f"{v:.3g}"
-    return "–" if v is None else str(v)
+    return NONE if v is None else str(v)
 
 
-def markdown(recs):
+def escaped(text: str) -> str:
+    """Text as a markdown table cell: on one line, its pipes not column
+    breaks."""
+    return " ".join(text.splitlines()).replace("|", "\\|")
+
+
+def markdown(recs: list[dict[str, Any]]) -> str:
     if not recs:
         return "(no rows)"
     head = list(recs[0])
-    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
-    lines += ["| " + " | ".join(cell(r[h]) for h in head) + " |"
-              for r in recs]
-    return "\n".join(lines)
+
+    def row(cells: list[str]) -> str:
+        return "| " + " | ".join(map(escaped, cells)) + " |"
+
+    return "\n".join([row(head), "|" + "---|" * len(head),
+                      *(row([cell(r[h]) for h in head]) for r in recs)])
 
 
 def main():
@@ -243,7 +277,7 @@ def main():
     _, recs = table(rows, args)
     if args.json:
         for rec in recs:
-            print(json.dumps(rec, ensure_ascii=False))
+            print(json.dumps(rec, ensure_ascii=False, default=asdict))
     else:
         print(markdown(recs))
 
