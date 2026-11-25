@@ -270,6 +270,12 @@ def image_tools(tmp, base, turn):
     check(r.returncode != 0 and "no such command" in r.stderr,
           "start refuses: image tool missing")
     rig("stop", tmp / "neg-image")
+    r = rig("start", tmp / "neg-builtin", *base,
+            "--tool", f"printf={T / 'tool'}", "--tool", "kill")
+    check(r.returncode != 0 and "printf (builtin printf)" in r.stderr
+          and "kill (builtin kill)" in r.stderr,
+          "start refuses: tools the AUT's shell has builtins of")
+    rig("stop", tmp / "neg-builtin")
 
 
 def shim_fidelity(tmp, base, turn):

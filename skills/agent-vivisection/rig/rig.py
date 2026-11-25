@@ -361,15 +361,23 @@ def labels_of(specs: list[str]) -> dict[str, str]:
     return labels
 
 
+def on_path(container: str, name: str) -> str | None:
+    """Where the container's PATH finds an executable `name` — a builtin of
+    that name aside."""
+    found = docker("exec", container, *PY, "-c",
+                   "import shutil, sys; print(shutil.which(sys.argv[1]) or '')",
+                   name, check=False)
+    return found or None
+
+
 def resolve_image_tools(container: str, tools: dict[str, Tool]) -> None:
     """Each image tool's path, where the AUT's PATH finds it. One found where
     wrappers go is moved aside: the wrapper takes its place."""
     for name, tool in tools.items():
         if not tool.in_image:
             continue
-        found = docker("exec", container, "sh", "-c", 'command -v -- "$1"',
-                       "sh", name, check=False)
-        if not (found and found.startswith("/")):
+        found = on_path(container, name)
+        if not found:
             raise RigError(f"--tool {name}: no such command in the image")
         if PurePosixPath(found).parent == BIN:
             moved = TOOLS / name
@@ -378,11 +386,32 @@ def resolve_image_tools(container: str, tools: dict[str, Tool]) -> None:
         tool.found_at(found)
 
 
-def shadowed(container, tools):
-    """Image tools the AUT's PATH resolves elsewhere than the wrapper."""
-    return [name for name, tool in tools.items() if tool.image_path
-            and docker("exec", container, "sh", "-c", 'command -v -- "$1"',
-                       "sh", name, check=False) != str(BIN / name)]
+def runs(container: str, name: str) -> set[str]:
+    """What the AUT's shell runs for `name`, started plain or as a login
+    shell (agent CLIs start either): `command -v`'s answers — a path, a
+    builtin's bare name, or "" for nothing."""
+    answers = set()
+    for login in ([], ["-l"]):
+        out = docker("exec", container, "sh", "-c", 'exec "$SHELL" "$@"',
+                     "sh", *login, "-c", 'command -v -- "$0"', name,
+                     check=False)
+        answers.add((out or "").rsplit("\n", 1)[-1])  # a profile may print
+    return answers
+
+
+def shadowed(container: str, tools: dict[str, Tool]) -> list[str]:
+    """CLI tools the AUT's shell runs other than by their wrapper — a builtin
+    of that name, an earlier PATH entry — each with what it runs instead."""
+    lost = []
+    for name, tool in tools.items():
+        if tool.kind != "tool":
+            continue
+        other = runs(container, name) - {str(BIN / name)}
+        if other:
+            instead = (a if a.startswith("/") else f"builtin {a}" if a
+                       else "nothing" for a in sorted(other))
+            lost.append(f"{name} ({', '.join(instead)})")
+    return lost
 
 
 def check_binary(source, arch):
@@ -764,8 +793,8 @@ def start(args):
             seed(session.container, files)
         lost = shadowed(session.container, tools)
         if lost:
-            raise RigError("image tools found before their wrapper on PATH: "
-                           + ", ".join(lost))
+            raise RigError("CLI tools the AUT's shell would run without "
+                           "their wrapper: " + ", ".join(lost))
         info: Info = json.loads(docker("exec", session.container, *PY,
                                        LIB / "adapter.py", "--info",
                                        "--model", args.model))
