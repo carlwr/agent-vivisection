@@ -14,6 +14,7 @@ Orchestrator's Agent tool. Cheap, fast, in-process; useful for skill iteration b
 Shim on the host, by hand:
 
 - scratch dir: symlink `rig/lib/shim.py` under the target's name
+- its interpreter: the first `python3` on the subagent's PATH — it needs the rig's Python (the rig's README); macOS's bundled one is older: check `python3 -V` in a Bash call
 - per invocation: a fresh trace dir; optionally a budget — env vars: the shim's header
 - after the run: `scripts/assemble.py <trace dir> > trace.jsonl` — the shim records raw; this makes the records
 
