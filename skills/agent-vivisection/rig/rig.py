@@ -125,6 +125,9 @@ AUT_LIMITS = ["--ulimit", "core=0"]
 # internals in its transcript
 PROBE_MARKS = [str(ROOT).encode(), b"VIVI_", b"mcp-proxy"]
 REDACTED = b"[redacted]"  # a credential's place in copied-out files
+# a credential value's least length, in bytes: a shorter one occurs in the
+# turn's files by chance — its redaction would garble them
+SECRET_MIN = 8
 
 MACHO = {b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
          b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"}
@@ -513,20 +516,26 @@ def chosen(declared: list[Credential]) -> list[str]:
 
 def credentials(names: list[str], runner: str,
                 declared: Iterable[Credential] = ()) -> list[bytes]:
-    """The forwarded credentials' values, to redact; all must be set. A
-    value that is a JSON document adds its longer strings: a file's tokens,
-    which an AUT that reads the file prints apart."""
+    """The forwarded credentials' values, to redact; all must be set, none
+    shorter than SECRET_MIN. A value that is a JSON document adds its longer
+    strings: a file's tokens, which an AUT that reads the file prints
+    apart."""
     alts = {e[0]: e for e in declared if not isinstance(e, str)}
     missing = [" or ".join(alts.get(n, [n])) for n in names
                if not os.environ.get(n)]
     if missing:
         raise RigError(f"not set (forwarded to the {runner} runner): "
                        f"{', '.join(missing)}")
+    values = {name: os.environ[name].encode() for name in names}
+    short = [name for name, v in values.items() if len(v) < SECRET_MIN]
+    if short:
+        raise RigError(f"too short to redact (under {SECRET_MIN} bytes): "
+                       f"{', '.join(short)}")
     secrets = []
-    for name in names:
-        value = os.environ[name]
-        secrets.append(value.encode())
-        secrets += [s.encode() for s in json_strings(value) if len(s) >= 16]
+    for value in values.values():
+        secrets.append(value)
+        secrets += [s.encode() for s in json_strings(value.decode())
+                    if len(s) >= 16]
     return secrets
 
 

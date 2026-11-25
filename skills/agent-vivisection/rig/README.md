@@ -52,6 +52,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - credentials — the runner's own (its README), and `--env NAME`'s:
   - read from the caller's env at each `rig turn`, not at start
   - values redacted from copied-out files; `turn.json` `.redacted` lists the files
+  - a value too short to redact without garbling them: `rig turn` refuses
   - a runner's alternatives (an API key or a subscription login): the first set at the first turn, for the whole session — `session.json` `.credentials`
 - a `rig turn` interrupted — SIGTERM, SIGINT, SIGHUP, e.g. a caller's timeout: the adapter asked to stop, the turn recorded with what ran (`turn.json` `.interrupted`; fault `interrupted`)
   - the conversation after it: as the runner left it — a next turn may fail (runner READMEs)

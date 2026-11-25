@@ -569,6 +569,11 @@ def alternatives(tmp, base, turn):
             env={"RIG_TEST_SECRET": None, "RIG_TEST_ALT": None})
     check(r.returncode != 0 and "RIG_TEST_SECRET or RIG_TEST_ALT"
           in r.stderr, "turn refuses: no alternative set")
+    r = rig("turn", s.path, "--prompt-file", prompt,
+            env={"RIG_TEST_SECRET": "x"})
+    check(r.returncode != 0 and "too short to redact" in r.stderr
+          and "RIG_TEST_SECRET" in r.stderr,
+          "turn refuses: a credential too short to redact")
     rig("stop", s.path)
 
 
