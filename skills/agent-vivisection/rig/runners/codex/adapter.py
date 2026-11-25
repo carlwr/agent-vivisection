@@ -8,6 +8,7 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import runner
 from runner import Usage, last, select, total
@@ -70,7 +71,7 @@ def config(key, value):
     return ["-c", f"{key}={json.dumps(value)}"]
 
 
-def command(turn):
+def command(turn: runner.Turn) -> list[str]:
     if turn.no_tools:
         runner.die("--no-tools unsupported (codex has no flag to drop its "
                    "shell)")
@@ -110,7 +111,8 @@ def this_turn(done, turn):
     return {k: max(0, now[k] - before.get(k, 0)) for k in COUNTS}
 
 
-def collect(events, turn):
+def collect(events: list[Any], turn: runner.Turn
+            ) -> tuple[str | None, Usage]:
     started = select(events, type="thread.started")
     if started and not turn.cont:
         thread(turn).write_text(started[0]["thread_id"])

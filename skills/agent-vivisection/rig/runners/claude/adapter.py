@@ -4,6 +4,7 @@ import json
 import os
 import uuid
 from dataclasses import asdict
+from typing import Any
 
 import runner
 from runner import Usage, first, last, select
@@ -12,7 +13,7 @@ KEY, TOKEN = "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"
 HOSTS = ["api.anthropic.com"]
 
 
-def command(turn):
+def command(turn: runner.Turn) -> list[str]:
     # --bare: no OAuth, hooks, CLAUDE.md discovery, auto-memory — on top of
     # the container, whose disk holds nothing for them anyway. A token turn
     # runs without it (README), auto-memory off by env.
@@ -56,7 +57,8 @@ def turn_cost(cost, turn):
     return max(0.0, cost - before)
 
 
-def collect(events, turn):
+def collect(events: list[Any], turn: runner.Turn
+            ) -> tuple[str | None, Usage]:
     init = first(select(events, type="system", subtype="init"), {})
     result = last(select(events, type="result"), {})
     tokens = result.get("usage") or {}

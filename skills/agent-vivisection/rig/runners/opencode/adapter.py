@@ -4,6 +4,7 @@ its README."""
 import argparse
 import json
 import os
+from typing import Any
 
 import runner
 from runner import Usage, dig, first, last, select, total
@@ -40,7 +41,7 @@ def agent(turn, tools):
     return build
 
 
-def command(turn):
+def command(turn: runner.Turn) -> list[str]:
     p = argparse.ArgumentParser(prog="opencode adapter", allow_abbrev=False)
     p.add_argument("--tools")
     own, extra = p.parse_known_args(turn.extra)
@@ -61,7 +62,8 @@ def command(turn):
     return cmd + extra + ["--", turn.prompt]
 
 
-def collect(events, turn):
+def collect(events: list[Any], turn: runner.Turn
+            ) -> tuple[str | None, Usage]:
     sid = first(e["sessionID"] for e in events if e.get("sessionID"))
     if sid and not turn.cont:
         session(turn).write_text(sid)

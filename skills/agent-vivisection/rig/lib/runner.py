@@ -1,9 +1,8 @@
 """The rig's runner-adapter contract, shared by adapters: receive the turn
 the rig passes, run the agent CLI, write the turn's outputs.
 
-An adapter wrapping an agent CLI calls `main` with `command` (the turn -> the
-CLI's argv) and `collect` (transcript events -> final text, Usage); others
-compose the parts (`receive`, `finish`, `Mcp`)."""
+An adapter wrapping an agent CLI calls `main` with its Command and Collect;
+others compose the parts (`receive`, `finish`, `Mcp`)."""
 import argparse
 import json
 import os
@@ -15,9 +14,10 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, TypeVar
+from typing import Any, NoReturn, TypedDict, TypeVar
 
-from session import TurnDir, jsonl, write_json
+import tracelog
+from session import Credential, TurnDir, jsonl, write_json
 
 # the AUT's work dir, in the container — image/Dockerfile makes it
 WORK = PurePosixPath("/home/user/work")
@@ -72,21 +72,32 @@ class Usage:
     stop: str | None = None  # runner-native stop reason
 
 
-def die(msg):
+class Info(TypedDict):
+    """--info's: the runner, as the rig needs it before a session's turns."""
+
+    version: str
+    env: list[Credential]  # for the rig to forward
+    hosts: list[str]  # the API hosts it reaches, for the egress filter
+
+
+# an adapter's parts, for `main`
+Version = list[str] | str  # a string, or argv printing it
+Hosts = Iterable[str] | Callable[[str], Iterable[str]]  # or by model
+Command = Callable[[Turn], list[str]]  # the turn -> the agent CLI's argv
+# transcript events -> final text, usage
+Collect = Callable[[list[Any], Turn], tuple[str | None, Usage]]
+
+
+def die(msg: str) -> NoReturn:
     """A usage error: exit 2."""
     print(f"{Path(sys.argv[0]).name}: {msg}", file=sys.stderr)
     sys.exit(2)
 
 
-def receive(env: list[str | list[str]], version: list[str] | str,
-            hosts: Iterable[str] | Callable[[str], Iterable[str]] = ()
+def receive(env: list[Credential], version: Version, hosts: Hosts = ()
             ) -> Turn:
-    """The turn, from the rig's arguments. With --info instead: print
-    {version, env, hosts} as JSON and exit — `env`: credential names for the
-    rig to forward, an entry a name or a list of alternatives (the first set
-    is forwarded); `version`: a string, or argv printing it; `hosts`: the
-    API hosts the runner reaches, for the egress filter — a list, or a
-    function of the model (--info gets --model)."""
+    """The turn, from the rig's arguments. With --info instead: print Info
+    as JSON and exit — `hosts` by model: --info gets --model."""
     p = argparse.ArgumentParser()
     p.add_argument("--info", action="store_true")
     for opt in ("--model", "--prompt-file", "--out-dir", "--mcp"):
@@ -100,8 +111,9 @@ def receive(env: list[str | list[str]], version: list[str] | str,
     args = p.parse_args(argv[:cut])
     if args.info:
         reach = hosts(args.model or "") if callable(hosts) else hosts
-        print(json.dumps({"version": version_of(version), "env": env,
-                          "hosts": list(reach)}))
+        info: Info = {"version": version_of(version), "env": env,
+                      "hosts": list(reach)}
+        print(json.dumps(info))
         sys.exit(0)
     if not (args.model and args.prompt_file and args.out_dir and args.mcp) \
             or args.timeout is None:
@@ -126,7 +138,7 @@ def receive(env: list[str | list[str]], version: list[str] | str,
     )
 
 
-def version_of(version):
+def version_of(version: Version) -> str:
     if isinstance(version, str):
         return version
     p = subprocess.run(version, capture_output=True, text=True)
@@ -175,8 +187,7 @@ def run(cmd: list[str], turn: Turn) -> int:
                 p = subprocess.Popen(cmd, cwd=WORK, stdin=subprocess.DEVNULL,
                                      stdout=out, stderr=err,
                                      start_new_session=True)
-                rc = p.wait(timeout=turn.timeout)
-                return rc if rc >= 0 else 128 - rc
+                return tracelog.shell_status(p.wait(timeout=turn.timeout))
         except subprocess.TimeoutExpired:
             rc = TIMED_OUT
         except Interrupted as e:
@@ -214,7 +225,8 @@ def finish(turn: Turn, final: str | None, usage: Usage) -> None:
     write_json(turn.out.usage, asdict(usage))
 
 
-def main(env, version, command, collect, hosts=()):
+def main(env: list[Credential], version: Version, command: Command,
+         collect: Collect, hosts: Hosts = ()) -> NoReturn:
     """An adapter around an agent CLI. `env`, `version`, `hosts`: as for
     `receive`."""
     turn = receive(env, version, hosts)
@@ -246,14 +258,14 @@ def last(items: Sequence[T], default: D = None) -> T | D:
     return items[-1] if items else default
 
 
-def dig(obj, *keys):
+def dig(obj: Any, *keys: str) -> Any:
     """obj[k1][k2]...; None where a level is missing or not a dict."""
     for k in keys:
         obj = obj.get(k) if isinstance(obj, dict) else None
     return obj
 
 
-def total(items, *keys) -> Any:  # a JSON number
+def total(items: Iterable[Any], *keys: str) -> Any:  # a JSON number
     """The sum of dig(item, *keys) over items, missing as 0."""
     return sum(dig(item, *keys) or 0 for item in items)
 
@@ -271,13 +283,14 @@ class Mcp:
             "protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "client", "version": "0"}})
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        self.tools = self.request("tools/list", {}).get("tools", [])
+        self.tools: list[dict[str, Any]] = \
+            self.request("tools/list", {}).get("tools", [])
 
-    def send(self, msg):
+    def send(self, msg: dict[str, Any]) -> None:
         self.stdin.write((json.dumps(msg) + "\n").encode())
         self.stdin.flush()
 
-    def request(self, method, params):
+    def request(self, method: str, params: dict[str, Any]) -> Any:
         self.id += 1
         self.send({"jsonrpc": "2.0", "id": self.id, "method": method,
                    "params": params})
@@ -288,7 +301,7 @@ class Mcp:
                 return msg.get("result", {})
         raise RuntimeError("MCP server closed")
 
-    def messages(self):
+    def messages(self) -> Iterator[dict[str, Any]]:
         """The server's JSON-RPC messages; other stdout lines — a banner, a
         stray log line — skipped, as agent CLIs' clients do."""
         for line in self.stdout:
@@ -299,7 +312,7 @@ class Mcp:
             if isinstance(msg, dict):
                 yield msg
 
-    def call(self, tool, arguments) -> str:
+    def call(self, tool: str, arguments: Any) -> str:
         """The tool's text content; "ERROR: ..." on failure."""
         try:
             r = self.request("tools/call", {"name": tool,

@@ -3,13 +3,20 @@
 Shared by the rig, which writes the session dir; runner adapters, whose out
 dir becomes a turn dir; and readers such as summarize."""
 import json
+import signal
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePath
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 TURN_PREFIX = "turn-"
 P = TypeVar("P", bound=PurePath)  # a host Path, or a container path
+# a runner's credential: a name, or alternatives — the first set is used
+Credential = str | list[str]
+ToolKind = Literal["tool", "mcp"]  # a CLI, on PATH; a stdio MCP server
+Fault = Literal["killed", "interrupted", "no_usage", "no_model_calls",
+                "no_final"]  # TurnDir.faults
+KILLED = 128 + signal.SIGKILL  # a turn's exit: its adapter SIGKILLed
 
 
 def read_json(path: Path, default=None) -> Any:
@@ -68,7 +75,7 @@ class TurnDir(Generic[P]):
         """Runner-native event streams, whatever their format."""
         return sorted(Path(self.path).glob("transcript.*"))
 
-    def faults(self) -> list[str]:
+    def faults(self) -> list[Fault]:
         """Signs the turn did not run as meant — check before counting it:
         killed (exit 137: SIGKILL, e.g. the engine's OOM killer);
         no_model_calls (credentials, quota, an unreachable API); no_usage
@@ -77,8 +84,8 @@ class TurnDir(Generic[P]):
         stats = read_json(Path(self.stats), {})
         usage = read_json(Path(self.usage))
         final = Path(self.final)
-        found = []
-        if stats.get("exit") == 137:
+        found: list[Fault] = []
+        if stats.get("exit") == KILLED:
             found.append("killed")
         if stats.get("interrupted"):
             found.append("interrupted")
@@ -115,7 +122,7 @@ IMAGE = "image:"  # a Tool source: the image's own command, at the path after
 
 @dataclass(kw_only=True)
 class Tool:
-    kind: str  # "tool": a CLI, on PATH; "mcp": a stdio MCP server
+    kind: ToolKind
     # the host path it was copied from; or IMAGE + its path in the container:
     # the image's own command, traced in place
     source: str
@@ -124,11 +131,35 @@ class Tool:
     sha256: str | None = None
     active: bool = True  # False once revoked
 
+    @classmethod
+    def of_image(cls, kind: ToolKind) -> "Tool":
+        """The image's own command; its path, once found: found_at."""
+        return cls(kind=kind, source=IMAGE)
+
+    def found_at(self, path: str) -> None:
+        self.source = IMAGE + path
+
+    @property
+    def in_image(self) -> bool:
+        """The image's own command, not copied in."""
+        return self.source.startswith(IMAGE)
+
     @property
     def image_path(self) -> str | None:
-        """The image's own command's path; None for a copied-in tool."""
-        return self.source.removeprefix(IMAGE) \
-            if self.source.startswith(IMAGE) else None
+        """The image's own command's path; None for a copied-in tool, or
+        before found_at."""
+        return (self.source.removeprefix(IMAGE) or None) if self.in_image \
+            else None
+
+
+@dataclass(kw_only=True)
+class Egress:
+    """A session's egress filter: the rig's README, Network."""
+
+    network: str  # the session's, internal
+    proxy: str  # the sidecar container, running lib/egress.py
+    allow: list[str] = field(default_factory=list)  # hosts, as --allow-host's
+    seen: int = 0  # lines of the sidecar's log taken by earlier turns
 
 
 @dataclass(kw_only=True)
@@ -153,25 +184,25 @@ class Session:
     # the rig checkout's `git describe --always --dirty`, a dirty tree's diff
     # hash appended; None: not a git checkout
     rig_revision: str | None = None
-    # its credentials, as declared: a name, or a list of alternatives
-    runner_env: list[str | list[str]] = field(default_factory=list)
+    # its credentials, as declared (--info's)
+    runner_env: list[Credential] = field(default_factory=list)
     # the names forwarded, alternatives resolved on the first turn
     credentials: list[str] | None = None
-    # the egress filter: {network, proxy, allow: hosts, seen: log lines
-    # taken by earlier turns}; None: an open network
-    egress: dict | None = None
+    egress: Egress | None = None  # None: an open network
     stopped: bool = False
 
     @classmethod
     def load(cls, sdir: SessionDir) -> "Session":
         d = read_json(sdir.record)
         tools = {name: Tool(**t) for name, t in d.pop("tools").items()}
-        return cls(**d, tools=tools)
+        egress = d.pop("egress", None)
+        return cls(**d, tools=tools,
+                   egress=Egress(**egress) if egress is not None else None)
 
     def save(self, sdir: SessionDir) -> None:
         write_json(sdir.record, asdict(self))
 
-    def active(self, kind: str | None = None) -> list[str]:
+    def active(self, kind: ToolKind | None = None) -> list[str]:
         """Names of the tools not revoked, of `kind` if given."""
         return [name for name, t in self.tools.items()
                 if t.active and kind in (None, t.kind)]

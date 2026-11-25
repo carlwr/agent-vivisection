@@ -21,7 +21,7 @@ import time
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
-from typing import Literal, overload
+from typing import Any, Literal, overload
 
 RIG = Path(__file__).resolve().parent
 if sys.version_info < (3, 11):
@@ -29,9 +29,17 @@ if sys.version_info < (3, 11):
              f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
 import tracelog
-from runner import TIMED_OUT, WORK, Interrupted, interruptible
-from session import IMAGE as IMAGE_SOURCE
-from session import Session, SessionDir, Tool, TurnDir, TurnStats
+from runner import TIMED_OUT, WORK, Info, Interrupted, interruptible
+from session import (
+    Credential,
+    Egress,
+    Session,
+    SessionDir,
+    Tool,
+    ToolKind,
+    TurnDir,
+    TurnStats,
+)
 
 IMAGE = os.environ.get("RIG_IMAGE", "aut-rig")
 BASE = f"{IMAGE}:latest"
@@ -169,8 +177,12 @@ def image(variant=None):
     return info
 
 
-def put(container, files):
-    """Copy files in, root-owned: {container path: (bytes, mode)}."""
+# files to copy in: {container path: (bytes, mode)}
+Files = dict[PurePosixPath, tuple[bytes, int]]
+
+
+def put(container: str, files: Files) -> None:
+    """Copy files in, root-owned."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         for path, (data, mode) in files.items():
@@ -266,15 +278,17 @@ def find_adapter(runner):
     return adapter
 
 
-def tools_of(args):
+def tools_of(tool_specs: list[str], mcp_specs: list[str]) -> dict[str, Tool]:
     """The tools from --tool / --mcp NAME=PATH, by name; a bare --tool NAME:
     the image's own command, its path resolved at start."""
-    tools = {}
-    for kind, specs in (("tool", args.tool), ("mcp", args.mcp)):
+    tools: dict[str, Tool] = {}
+    by_kind: list[tuple[ToolKind, list[str]]] = [("tool", tool_specs),
+                                                 ("mcp", mcp_specs)]
+    for kind, specs in by_kind:
         for spec in specs:
             name, sep, source = spec.partition("=")
             if kind == "tool" and not sep and TOOL_NAME.fullmatch(name):
-                tool = Tool(kind=kind, source=IMAGE_SOURCE)
+                tool = Tool.of_image(kind)
             elif not sep or not TOOL_NAME.fullmatch(name):
                 usage = "NAME=PATH or NAME" if kind == "tool" else "NAME=PATH"
                 raise RigError(f"--{kind} wants {usage}: {spec}")
@@ -291,11 +305,11 @@ def tools_of(args):
     return tools
 
 
-def files_of(args):
+def files_of(specs: list[str]) -> dict[str, str]:
     """--file REL=PATH: host files or dirs for the work dir, by their path in
     it; REL `.`: the work dir itself."""
-    files = {}
-    for spec in args.file:
+    files: dict[str, str] = {}
+    for spec in specs:
         rel, sep, source = spec.partition("=")
         dest = PurePosixPath(rel)
         if not (sep and rel and source) or dest.is_absolute() \
@@ -311,11 +325,12 @@ def files_of(args):
     return files
 
 
-def settings_of(args):
+def settings_of(specs: list[str]) -> tuple[dict[str, str], list[str]]:
     """--env NAME=VALUE: plain settings, by name; bare --env NAME:
     credentials, their names."""
-    settings, names = {}, []
-    for spec in args.env:
+    settings: dict[str, str] = {}
+    names: list[str] = []
+    for spec in specs:
         name, sep, value = spec.partition("=")
         if not ENV_NAME.fullmatch(name):
             raise RigError(f"--env wants NAME or NAME=VALUE: {spec}")
@@ -326,9 +341,9 @@ def settings_of(args):
     return settings, names
 
 
-def labels_of(args):
-    labels = {}
-    for spec in args.label:
+def labels_of(specs: list[str]) -> dict[str, str]:
+    labels: dict[str, str] = {}
+    for spec in specs:
         key, sep, value = spec.partition("=")
         if not (sep and key) or key in labels:
             raise RigError(f"--label wants KEY=VALUE, each KEY once: {spec}")
@@ -336,11 +351,11 @@ def labels_of(args):
     return labels
 
 
-def resolve_image_tools(container, tools):
+def resolve_image_tools(container: str, tools: dict[str, Tool]) -> None:
     """Each image tool's path, where the AUT's PATH finds it. One found where
     wrappers go is moved aside: the wrapper takes its place."""
     for name, tool in tools.items():
-        if tool.source != IMAGE_SOURCE:
+        if not tool.in_image:
             continue
         found = docker("exec", container, "sh", "-c", 'command -v -- "$1"',
                        "sh", name, check=False)
@@ -350,7 +365,7 @@ def resolve_image_tools(container, tools):
             moved = TOOLS / name
             docker("exec", "-u", "root", container, "mv", found, moved)
             found = str(moved)
-        tool.source = IMAGE_SOURCE + found
+        tool.found_at(found)
 
 
 def shadowed(container, tools):
@@ -398,9 +413,14 @@ def container_name(sdir):
     return f"{CONTAINER_PREFIX}{name}-{random.randrange(1 << 15)}"
 
 
-def wrapper(name, real):
-    return WRAPPER.format(name=name, real=real, turn_env=TURN_ENV,
-                          shim=shlex.join(SHIM))
+def real_path(name: str, tool: Tool) -> PurePosixPath:
+    """The real binary's path in the container."""
+    return PurePosixPath(tool.image_path) if tool.image_path else TOOLS / name
+
+
+def wrapper(name: str, real: PurePosixPath) -> str:
+    return WRAPPER.format(name=shlex.quote(name), real=shlex.quote(str(real)),
+                          turn_env=TURN_ENV, shim=shlex.join(SHIM))
 
 
 def compile_lib(container):
@@ -410,7 +430,7 @@ def compile_lib(container):
            LIB)
 
 
-def lib_files():
+def lib_files() -> Files:
     def mode(f):
         return 0o755 if os.access(f, os.X_OK) else 0o644
 
@@ -418,15 +438,16 @@ def lib_files():
     return {LIB / f.name: (f.read_bytes(), mode(f)) for f in lib}
 
 
-def session_files(adapter, system_prompt, tools):
+def session_files(adapter: Path, system_prompt: Path | None,
+                  tools: dict[str, Tool]) -> Files:
     """What a session copies in, root-owned: the AUT can run, not modify."""
     files = lib_files()
     files[LIB / "adapter.py"] = (adapter.read_bytes(), 0o755)
     if system_prompt:
         files[SYSTEM_PROMPT] = (system_prompt.read_bytes(), 0o644)
     for name, tool in tools.items():
-        real = tool.image_path or TOOLS / name
-        if not tool.image_path:
+        real = real_path(name, tool)
+        if not tool.in_image:
             files[real] = (Path(tool.source).read_bytes(), 0o755)
         # The AUT finds a CLI where installed tools live; the wrapper routes
         # it through the shim — an image tool's wrapper shadows it on PATH.
@@ -439,11 +460,11 @@ def session_files(adapter, system_prompt, tools):
 
 # --- turns ---
 
-def chosen(declared):
+def chosen(declared: list[Credential]) -> list[str]:
     """The runner's credential names for this turn: per entry, the name, or
     of a list of alternatives the first set (none set: the first, which
     `credentials` then reports)."""
-    def pick(entry):
+    def pick(entry: Credential) -> str:
         if isinstance(entry, str):
             return entry
         return next((n for n in entry if os.environ.get(n)), entry[0])
@@ -451,7 +472,8 @@ def chosen(declared):
     return [pick(entry) for entry in declared]
 
 
-def credentials(names, runner, declared=()):
+def credentials(names: list[str], runner: str,
+                declared: Iterable[Credential] = ()) -> list[bytes]:
     """The forwarded credentials' values, to redact; all must be set. A
     value that is a JSON document adds its longer strings: a file's tokens,
     which an AUT that reads the file prints apart."""
@@ -469,12 +491,13 @@ def credentials(names, runner, declared=()):
     return secrets
 
 
-def json_strings(text):
+def json_strings(text: str) -> list[str]:
     try:
         doc = json.loads(text)
     except ValueError:
         return []
-    found, todo = [], [doc]
+    found: list[str] = []
+    todo = [doc]
     while todo:
         x = todo.pop()
         if isinstance(x, str):
@@ -550,22 +573,25 @@ def unrecorded(session, out):
                   check=False) is not None
 
 
-def egress_out(session, dst):
+def egress_out(session: Session, dst: TurnDir[Path]
+               ) -> dict[str, int] | None:
     """The turn's egress records — the sidecar's log past what earlier turns
-    took — into the turn dir; the denied hosts, counted. None: the session
-    has no filter, or its sidecar is gone (`turn` then fails, the turn
-    recorded)."""
+    took — into the turn dir; denied(). None: the session has no filter, or
+    its sidecar is gone (`turn` then fails, the turn recorded)."""
     egress = session.egress
     if egress is None:
         return None
-    log = docker("exec", egress["proxy"], "cat", EGRESS_LOG, check=False)
+    log = docker("exec", egress.proxy, "cat", EGRESS_LOG, check=False)
     if log is None:
         return None
     lines = log.splitlines()
-    new = lines[egress["seen"]:]
-    egress["seen"] = len(lines)
+    new, egress.seen = lines[egress.seen:], len(lines)
     dst.egress.write_text("".join(line + "\n" for line in new))
-    records = [json.loads(line) for line in new]
+    return denied(json.loads(line) for line in new)
+
+
+def denied(records: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """turn.json's egress_denied, from egress records (TurnDir.egress)."""
     return dict(Counter(f"{r['host']}:{r['port']}" for r in records
                         if not r["allowed"]))
 
@@ -686,10 +712,10 @@ def start(args):
     adapter = find_adapter(args.runner)
     if sdir.exists():
         raise RigError(f"session exists: {sdir.path}")
-    tools = tools_of(args)
-    files = files_of(args)
-    settings, env = settings_of(args)
-    labels = labels_of(args)
+    tools = tools_of(args.tool, args.mcp)
+    files = files_of(args.file)
+    settings, env = settings_of(args.env)
+    labels = labels_of(args.label)
     system_prompt = args.system_prompt
     if system_prompt and not nonempty(system_prompt):
         raise RigError("--system-prompt wants a non-empty file: "
@@ -697,14 +723,13 @@ def start(args):
     arch = engine()["Architecture"]
     tag, image_id, variant = session_image(args.variant)
     for tool in tools.values():
-        if tool.source != IMAGE_SOURCE:
+        if not tool.in_image:
             check_binary(Path(tool.source), arch)
 
     sdir.path.mkdir(parents=True, exist_ok=True)
     container = container_name(sdir)
-    egress = None if args.open_network else {
-        "network": f"{container}-net", "proxy": f"{container}-egress",
-        "allow": [], "seen": 0}
+    egress = None if args.open_network else Egress(
+        network=f"{container}-net", proxy=f"{container}-egress")
     session = Session(
         container=container, runner=args.runner, model=args.model,
         image=tag, image_id=image_id, variant=variant, tools=tools,
@@ -715,8 +740,8 @@ def start(args):
     try:
         net = []
         if egress:  # internal: no route out but the sidecar
-            docker("network", "create", "--internal", egress["network"])
-            net = ["--network", egress["network"], "--network-alias",
+            docker("network", "create", "--internal", egress.network)
+            net = ["--network", egress.network, "--network-alias",
                    AUT_HOST, *flags("-e", assignments(PROXY_ENV))]
         docker("run", "-d", "--init", *AUT_LIMITS, "--name",
                session.container, *net,
@@ -731,20 +756,20 @@ def start(args):
         if lost:
             raise RigError("image tools found before their wrapper on PATH: "
                            + ", ".join(lost))
-        info = json.loads(docker("exec", session.container, *PY,
-                                 LIB / "adapter.py", "--info", "--model",
-                                 args.model))
+        info: Info = json.loads(docker("exec", session.container, *PY,
+                                       LIB / "adapter.py", "--info",
+                                       "--model", args.model))
         session.runner_version = info["version"]
         session.runner_env = info["env"]
         if egress:
-            egress["allow"] = list(dict.fromkeys(
+            egress.allow = list(dict.fromkeys(
                 [*info.get("hosts", []), *args.allow_host]))
             start_egress(egress)
     except BaseException:
         stop(args)
         raise
     session.save(sdir)
-    net = (f"egress: {', '.join(egress['allow']) or 'none'}" if egress
+    net = (f"egress: {', '.join(egress.allow) or 'none'}" if egress
            else "network: open")
     names = [f"{n} (mcp)" if t.kind == "mcp" else n for n, t in tools.items()]
     print(f"session {sdir.path}: {args.runner} {info['version']}, "
@@ -752,18 +777,17 @@ def start(args):
     return 0
 
 
-def start_egress(egress):
+def start_egress(egress: Egress) -> None:
     """The egress sidecar: the filter, on the default network and the
     session's — the AUT reaches it by name."""
-    proxy = egress["proxy"]
-    docker("create", "--init", "--name", proxy, BASE, *PY,
+    docker("create", "--init", "--name", egress.proxy, BASE, *PY,
            LIB / "egress.py", "--port", EGRESS_PORT, "--log", EGRESS_LOG,
-           *flags("--allow", egress["allow"]))
-    put(proxy, {LIB / "egress.py": ((RIG / "lib/egress.py").read_bytes(),
-                                    0o755)})
-    docker("network", "connect", "--alias", EGRESS_HOST, egress["network"],
-           proxy)
-    docker("start", proxy)
+           *flags("--allow", egress.allow))
+    put(egress.proxy, {LIB / "egress.py": (
+        (RIG / "lib/egress.py").read_bytes(), 0o755)})
+    docker("network", "connect", "--alias", EGRESS_HOST, egress.network,
+           egress.proxy)
+    docker("start", egress.proxy)
 
 
 def turn(args):
@@ -781,16 +805,7 @@ def turn(args):
                        "killed mid-turn); its adapter is stopped. The "
                        "conversation's state is unknown: stop this session, "
                        "start a new one")
-    # credentials: runner-declared, plus the session's --env; alternatives
-    # resolve on the first turn and hold for the session
-    picked = chosen(session.runner_env)
-    if session.credentials is None:
-        session.credentials = picked
-    elif picked != session.credentials:
-        raise RigError("credentials differ from the session's first turn: "
-                       f"{', '.join(picked)} vs "
-                       f"{', '.join(session.credentials)}")
-    names = session.credentials + session.env
+    names = pinned_credentials(session) + session.env
     secrets = credentials(names, session.runner, session.runner_env)
     stage(session, out, args)
 
@@ -799,7 +814,7 @@ def turn(args):
     wall = time.monotonic() - t0
 
     copy_out(session, out, dst, args.prompt_file)
-    denied = egress_out(session, dst)
+    blocked = egress_out(session, dst)
     redacted = redact(dst, secrets)
     trace = tracelog.invocations(dst.trace)
     calls = tracelog.tool_calls(tracelog.messages(dst.mcp_trace))
@@ -811,21 +826,40 @@ def turn(args):
         mcp_calls=len(tracelog.ran(calls)),
         refused=len(tracelog.refused(trace + calls)),
         probe_aware=probe_aware(dst), redacted=redacted,
-        egress_denied=denied, interrupted=interrupted)
+        egress_denied=blocked, interrupted=interrupted)
     stats.save(dst)
     session.turns = n
     session.save(sdir)
-    blocked = ", egress denied: " + ", ".join(
-        f"{h} x{c}" for h, c in denied.items()) if denied else ""
-    cut = (f", interrupted by {signal.Signals(interrupted).name}"
-           if interrupted else "")
-    print(f"turn {n}: exit {rc}{cut}, {wall:.0f}s, "
-          f"{stats.invocations} CLI invocations, {stats.mcp_calls} MCP calls, "
-          f"{stats.refused} refused{blocked} -> {dst.path}")
-    if session.egress and denied is None:
-        raise RigError(f"egress sidecar {session.egress['proxy']} is gone: "
+    print(report(stats, dst))
+    if session.egress and blocked is None:
+        raise RigError(f"egress sidecar {session.egress.proxy} is gone: "
                        "no egress log for this turn")
     return rc
+
+
+def pinned_credentials(session: Session) -> list[str]:
+    """The runner's credential names: its alternatives resolve on the first
+    turn, then hold for the session."""
+    picked = chosen(session.runner_env)
+    if session.credentials is None:
+        session.credentials = picked
+    elif picked != session.credentials:
+        raise RigError("credentials differ from the session's first turn: "
+                       f"{', '.join(picked)} vs "
+                       f"{', '.join(session.credentials)}")
+    return session.credentials
+
+
+def report(stats: TurnStats, dst: TurnDir[Path]) -> str:
+    """`rig turn`'s line."""
+    hosts = stats.egress_denied
+    blocked = ", egress denied: " + ", ".join(
+        f"{h} x{c}" for h, c in hosts.items()) if hosts else ""
+    cut = (f", interrupted by {signal.Signals(stats.interrupted).name}"
+           if stats.interrupted else "")
+    return (f"turn {stats.turn}: exit {stats.exit}{cut}, {stats.wall_s:.0f}s, "
+            f"{stats.invocations} CLI invocations, {stats.mcp_calls} MCP "
+            f"calls, {stats.refused} refused{blocked} -> {dst.path}")
 
 
 def revoke(args):
@@ -834,9 +868,8 @@ def revoke(args):
     tool = session.tools.get(args.tool)
     if not (tool and tool.active):
         raise RigError(f"no active tool {args.tool}")
-    real = tool.image_path or TOOLS / args.tool
     docker("exec", "-u", "root", session.container,
-           "rm", "-f", BIN / args.tool, real)
+           "rm", "-f", BIN / args.tool, real_path(args.tool, tool))
     tool.active = False
     session.save(sdir)
     print(f"revoked {args.tool}")
@@ -854,8 +887,8 @@ def stop(args):
         sdir.fs_diff.write_text("".join(line + "\n" for line in changed))
         docker("rm", "-f", session.container)
     if session.egress:  # each may be missing: a start that failed early
-        docker("rm", "-f", session.egress["proxy"], check=False)
-        docker("network", "rm", session.egress["network"], check=False)
+        docker("rm", "-f", session.egress.proxy, check=False)
+        docker("network", "rm", session.egress.network, check=False)
     session.stopped = True
     session.save(sdir)
     return 0
@@ -864,9 +897,9 @@ def stop(args):
 def exec_(args):
     if not args.extra:
         raise RigError("exec wants -- CMD [ARGS...]")
-    copied = {name: tool for name, tool in tools_of(args).items()
-              if tool.source != IMAGE_SOURCE}  # image tools are there anyway
-    seeded = files_of(args)
+    copied = {name: tool for name, tool in tools_of(args.tool, args.mcp).items()
+              if not tool.in_image}  # image tools are there anyway
+    seeded = files_of(args.file)
     arch = engine()["Architecture"]
     tag, _, _ = session_image(args.variant)
     for tool in copied.values():

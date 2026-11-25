@@ -481,8 +481,11 @@ def egress(tmp, base, turn):
     check(r.returncode == 0, "start: egress filter")
     if r.returncode:
         return
-    egress = Session.load(s).egress or {}
-    check(egress.get("allow") == ["aut"], "session.json: allowed hosts")
+    egress = Session.load(s).egress
+    check(egress is not None and egress.allow == ["aut"],
+          "session.json: allowed hosts")
+    if egress is None:
+        return
     t = turn(s, r"""
         import time
         srv = subprocess.Popen(["/opt/rig/bin/python3", "-m", "http.server",
@@ -524,9 +527,9 @@ def egress(tmp, base, turn):
           "egress: each turn's own requests")
     rig("stop", s.path)
     gone = subprocess.run(["docker", "network", "inspect",
-                           egress["network"]], capture_output=True)
+                           egress.network], capture_output=True)
     left = subprocess.run(["docker", "ps", "-aq", "--filter",
-                           f"name={egress['proxy']}"],
+                           f"name={egress.proxy}"],
                           capture_output=True, text=True).stdout
     check(gone.returncode != 0 and not left.strip(),
           "stop: sidecar and network removed")
