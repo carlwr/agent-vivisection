@@ -769,8 +769,8 @@ def turn(args):
     copy_out(session, out, dst, args.prompt_file)
     denied = egress_out(session, dst)
     redacted = redact(dst, secrets)
-    trace = tracelog.read(dst.trace)
-    calls = tracelog.tool_calls(tracelog.read(dst.mcp_trace))
+    trace = tracelog.invocations(dst.trace)
+    calls = tracelog.tool_calls(tracelog.messages(dst.mcp_trace))
     stats = TurnStats(
         turn=n, exit=rc, timed_out=rc == TIMED_OUT, wall_s=round(wall, 1),
         tools=session.active(),

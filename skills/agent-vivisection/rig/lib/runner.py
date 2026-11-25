@@ -161,24 +161,24 @@ def run(cmd: list[str], turn: Turn) -> int:
     128 + it — either way its process group stopped."""
     with open(turn.out.transcript, "wb") as out, \
             open(turn.out.stderr, "wb") as err:
-        p = None
+        p: subprocess.Popen[bytes] | None = None
         try:
             with interruptible():
                 p = subprocess.Popen(cmd, cwd=WORK, stdin=subprocess.DEVNULL,
                                      stdout=out, stderr=err,
                                      start_new_session=True)
                 rc = p.wait(timeout=turn.timeout)
+                return rc if rc >= 0 else 128 - rc
         except subprocess.TimeoutExpired:
-            stop_group(p)
-            return TIMED_OUT
+            rc = TIMED_OUT
         except Interrupted as e:
-            if p:
-                stop_group(p)
-            return 128 + e.sig
-    return rc if rc >= 0 else 128 - rc
+            rc = 128 + e.sig
+        if p is not None:  # None: stopped before it started
+            stop_group(p)
+        return rc
 
 
-def stop_group(p):
+def stop_group(p: subprocess.Popen) -> None:
     """SIGTERM the process group; SIGKILL it if still there after 10s."""
     signal_group(p, signal.SIGTERM)
     try:
@@ -188,7 +188,7 @@ def stop_group(p):
         p.wait()
 
 
-def signal_group(p, sig):
+def signal_group(p: subprocess.Popen, sig: int) -> None:
     try:
         os.killpg(p.pid, sig)
     except ProcessLookupError:

@@ -103,6 +103,14 @@ def trace(path):
     return tracelog.read(path, strict=True)
 
 
+def invocations(path):
+    return tracelog.invocations(path, strict=True)
+
+
+def messages(path):
+    return tracelog.messages(path, strict=True)
+
+
 @dataclass
 class Turned:
     """A turn's outcome, as the test reads it."""
@@ -110,7 +118,7 @@ class Turned:
     rc: int
     dir: TurnDir[Path]
     stats: dict  # turn.json
-    trace: list[dict]
+    trace: list[tracelog.Invocation]
     final: str
 
 
@@ -121,8 +129,8 @@ def main(tmp):
         prompt.write_text(textwrap.dedent(code))
         r = rig("turn", s.path, "--prompt-file", prompt, *opts, env=env)
         td = s.turn(Session.load(s).turns)
-        return Turned(r.returncode, td, read_json(td.stats), trace(td.trace),
-                      td.final.read_text())
+        return Turned(r.returncode, td, read_json(td.stats),
+                      invocations(td.trace), td.final.read_text())
 
     sp = tmp / "system-prompt.txt"
     sp.write_text("SP-MARKER")
@@ -174,7 +182,7 @@ def main(tmp):
           and piped["exit"] == 3, "stdin captured, exit code passed through")
     check(t.trace[3]["exit"] == 127 and "budget exhausted" in t.final,
           "refusal reaches the AUT")
-    calls = tracelog.tool_calls(trace(t.dir.mcp_trace))
+    calls = tracelog.tool_calls(messages(t.dir.mcp_trace))
     check([bool(m.get("refused")) for m in calls] == [False] * 3 + [True],
           "MCP budget: 3 calls, the 4th refused and traced")
     check("a\nb\nc\nERROR: invocation budget exhausted" in t.final,
@@ -416,7 +424,7 @@ def mcp_exit(tmp, base, turn):
         print(mcp("echo", "echo", text="before"))
         print(mcp("echo", "exit"))
     """, "--timeout", "60")
-    banner = [x for x in trace(t.dir.mcp_trace) if x["msg"] == "echo server "
+    banner = [x for x in messages(t.dir.mcp_trace) if x["msg"] == "echo server "
               "ready"]
     check(t.rc == 0 and t.final.splitlines() == [
               "before", "ERROR: MCP server closed"]
@@ -635,6 +643,11 @@ def schemas(tmp):
                {k: v for k, v in x.items() if k != "exit"}]
     check(not any(valid(d, schema["trace"]) for d in drifted),
           "schema check rejects drift: extra, wrong-valued, missing fields")
+    types = {"trace": tracelog.Invocation, "mcp-trace": tracelog.Message}
+    check(all(t.__required_keys__ == set(schema[n]["required"])
+              and t.__required_keys__ | t.__optional_keys__
+              == set(schema[n]["properties"]) for n, t in types.items()),
+          "tracelog's record types: their schemas' fields")
 
 
 if __name__ == "__main__":

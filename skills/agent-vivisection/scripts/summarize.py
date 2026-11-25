@@ -103,7 +103,7 @@ def informed(calls, sub=None):
     return [c.line for c in calls if c.ts > start and attempt(c)]
 
 
-def tool_name(record):
+def tool_name(record: tracelog.Message):
     return (record["msg"].get("params") or {}).get("name")
 
 
@@ -122,7 +122,7 @@ def cli_signals(calls, chars):
     }
 
 
-def by_cli(records):
+def by_cli(records: list[tracelog.Invocation]):
     """The trace's records that ran, as {CLI name: its `cli` entry}."""
     calls, chars = {}, Counter()
     for r in sorted(tracelog.ran(records), key=lambda r: r["ts"]):
@@ -133,7 +133,8 @@ def by_cli(records):
     return {name: cli_signals(cs, chars[name]) for name, cs in calls.items()}
 
 
-def result_chars(records, calls):
+def result_chars(records: list[tracelog.Message],
+                 calls: list[tracelog.Message]):
     """Text content of the results answering these tools/call requests."""
     ids = {r["msg"].get("id") for r in calls}
     total = 0
@@ -161,7 +162,7 @@ def summary(sdir, session, td, prices):
     if usage.get("input_tokens") is not None:
         writes = usage.get("cache_write_tokens") or 0
         usage["cache_miss"] = usage["input_tokens"] + writes
-    mcp_records = tracelog.read(td.mcp_trace)
+    mcp_records = tracelog.messages(td.mcp_trace)
     mcp = tracelog.ran(tracelog.tool_calls(mcp_records))
     tools = session.get("tools") or {}
     return {
@@ -174,7 +175,7 @@ def summary(sdir, session, td, prices):
         "faults": td.faults(),
         "priced_usd": priced(prices, (session.get("model"), usage.get("model")),
                              usage) if prices else None,
-        "cli": by_cli(tracelog.read(td.trace)),
+        "cli": by_cli(tracelog.invocations(td.trace)),
         "mcp_tools": dict(Counter(tool_name(r) for r in mcp)),
         "mcp_output_chars": result_chars(mcp_records, mcp),
     }

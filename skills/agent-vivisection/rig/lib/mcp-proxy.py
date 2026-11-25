@@ -15,9 +15,10 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Any
 
 import tracelog
-from tracelog import C2S, S2C
+from tracelog import C2S, S2C, Direction
 
 
 def parse(line):
@@ -45,9 +46,9 @@ def main():
     args = p.parse_args()
     lock = threading.Lock()
 
-    def log(direction, msg, refused=False):
-        record = {"ts": time.time(), "server": args.name, "dir": direction,
-                  "msg": msg}
+    def log(direction: Direction, msg: Any, refused: bool = False) -> None:
+        record: tracelog.Message = {"ts": time.time(), "server": args.name,
+                                    "dir": direction, "msg": msg}
         if refused:
             record["refused"] = True
         tracelog.append(args.trace, record)
