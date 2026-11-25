@@ -27,7 +27,7 @@ import threading
 import traceback
 from fractions import Fraction
 from math import comb, isclose
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, get_args
 
 from hypothesis import given, settings
@@ -49,6 +49,7 @@ from rig import (
     REDACTED,
     SHIM,
     scrub,
+    wrapper,
     write_trace,
 )
 from session import Egress, Session, SessionDir, Tool, TurnDir, jsonl
@@ -608,8 +609,19 @@ def markdown_table(recs: list[dict[str, Any]]):
         assert len(re.findall(r"(?<!\\)\|", line)) == len(recs[0]) + 1, line
 
 
+def shim_env() -> dict[str, str]:
+    """test/shim-props.py's env: the shim's command, and a CLI's wrapper —
+    the real binary and the turn's env where the test puts them."""
+    real, turn_env = PurePosixPath("/tmp/vivi/real/cli"), \
+        PurePosixPath("/tmp/vivi/turn.env")
+    wrapped = {"wrapper": wrapper("cli", real, turn_env), "real": str(real),
+               "turn_env": str(turn_env)}
+    return {"SHIM": json.dumps(SHIM), "WRAPPED": json.dumps(wrapped)}
+
+
 def shim_props() -> bool:
-    """test/shim-props.py, run in the base image, Hypothesis copied in."""
+    """test/shim-props.py, run in the base image, Hypothesis copied in —
+    the rig's README too: the wrapper's deviations."""
     probe = "import sys; print(*sys.version_info[:2], sep='.')"
     version = subprocess.run(["docker", "run", "--rm", BASE, "python3", "-c",
                               probe], capture_output=True, text=True,
@@ -629,12 +641,14 @@ def shim_props() -> bool:
                         stage / "site", "--python-platform",
                         f"{machine}-unknown-linux-gnu", "--python-version",
                         version, "-r", reqs], check=True)
-        (stage / "shim-props.py").write_bytes(
-            (T / "shim-props.py").read_bytes())
+        for src, dst in ((T / "shim-props.py", "shim-props.py"),
+                         (RIG / "README.md", "rig-README.md")):
+            (stage / dst).write_bytes(src.read_bytes())
+        env = [x for k, v in shim_env().items() for x in ("-e", f"{k}={v}")]
         container = f"{CONTAINER_PREFIX}props-{random.randrange(1 << 15)}"
         subprocess.run(
             ["docker", "create", "--init", *AUT_LIMITS, "--network", "none",
-             "-e", f"SHIM={json.dumps(SHIM)}", "--name", container, BASE,
+             *env, "--name", container, BASE,
              "/opt/rig/bin/python3", "-E", "-s", "/opt/props/shim-props.py"],
             capture_output=True, check=True)
         try:

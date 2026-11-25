@@ -94,9 +94,10 @@ exec {" ".join(PY)} {LIB / "mcp-call.py"} "$@"
 SHIM = [*PY, "-P", "-c", f'import sys; sys.path.insert(0, "{LIB}"); '
         "import shim; sys.exit(shim.main())"]
 # Python won't start with a directory as its stdin: the wrapper moves one to
-# a free fd, the shim puts it back (VIVI_STDIN_FD)
+# a free fd, the shim puts it back (VIVI_STDIN_FD) — never the caller's own
 WRAPPER = """\
 #!/bin/sh
+unset VIVI_STDIN_FD
 export VIVI_NAME={name} VIVI_REAL_BIN={real}
 . {turn_env}
 if [ -d /dev/stdin ]; then
@@ -462,9 +463,11 @@ def real_path(name: str, tool: Tool) -> PurePosixPath:
     return PurePosixPath(tool.image_path) if tool.image_path else TOOLS / name
 
 
-def wrapper(name: str, real: PurePosixPath) -> str:
+def wrapper(name: str, real: PurePosixPath,
+            turn_env: PurePosixPath = TURN_ENV) -> str:
     return WRAPPER.format(name=shlex.quote(name), real=shlex.quote(str(real)),
-                          turn_env=TURN_ENV, shim=shlex.join(SHIM))
+                          turn_env=shlex.quote(str(turn_env)),
+                          shim=shlex.join(SHIM))
 
 
 def compile_lib(container):

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Property tests of the shim (Hypothesis), in the rig's base image — the
 shim is Linux's: test/props.py copies this in, with the rig's lib and
-Hypothesis, and runs it; $SHIM: the shim's command, as the rig runs it.
+Hypothesis, and runs it; $SHIM: the shim's command, as the rig runs it;
+$WRAPPED: the rig's wrapper of a CLI.
 
 A CLI run through the shim, as its caller sees it: the stdin it read and
 the rest left for the next reader — a pipe, socket, file, /dev/null, closed
@@ -10,12 +11,14 @@ signals sent to the shim, at any point; a CLI that can't start. And the
 run's record: its stdin's kind, its output cut at the keep limit, its
 end.
 
-Differential: a scenario run direct and through the shim, all the caller
-and the CLI can observe compared — any difference one the shim's docstring
-lists (DEVIATIONS), or the property fails.
+Differential: a scenario run direct and through the shim — by its wrapper
+or not — all the caller and the CLI can observe compared: any difference
+one the shim's docstring lists, or the rig README the wrapper's
+(DEVIATIONS), or the property fails.
 """
 import json
 import os
+import shlex
 import signal
 import socket
 import subprocess
@@ -37,6 +40,9 @@ from hypothesis import strategies as st
 import tracelog
 
 SHIM = json.loads(os.environ["SHIM"])
+# props.py's: the wrapper's text, where it finds the real binary and the
+# turn's env
+WRAPPED = json.loads(os.environ["WRAPPED"])
 # the CLI: runs the plan in $PLAN — reads (each up to N bytes, or EOF),
 # writes, sleeps, then an exit or a signal; logs what it read, and what it
 # finds as it starts: argv, std fds, open fds, signal masks, env, cwd
@@ -548,6 +554,7 @@ class Scenario:
     blocked: frozenset[int]
     keep: int | None  # stdout's reader closes past this many bytes
     recorded: bool  # False: a trace dir the shim can't make
+    wrapped: bool  # the shim run by the rig's wrapper
 
 
 @st.composite
@@ -566,7 +573,7 @@ def scenarios(draw) -> Scenario:
     ignored = draw(st.frozensets(st.sampled_from(IGNORABLE)))
     blocked = draw(st.frozensets(st.sampled_from(BLOCKABLE)))
     return Scenario(plan, cli, stdout, stderr, ignored, blocked, keep,
-                    draw(st.booleans()))
+                    draw(st.booleans()), draw(st.booleans()))
 
 
 class Tty(Offer):
@@ -681,31 +688,54 @@ def caller(sc: Scenario) -> Callable[[], None]:
     return setup
 
 
-def command(sc: Scenario, tmp: Path) -> tuple[str, str, list[bytes]]:
-    """The CLI: its path as the caller finds it, the real binary's, its
-    args."""
-    if sc.cli == "grep":
-        args = ["-E", "^Sig(Blk|Ign|Cgt):", "/proc/self/status"]
-        return "/usr/bin/grep", "/usr/bin/grep", [a.encode() for a in args]
-    if sc.cli == "yes":
-        return "/usr/bin/yes", "/usr/bin/yes", []
-    return str(tmp / "bin/cli"), str(tmp / "real/cli"), sc.plan.args
+REAL = Path(WRAPPED["real"])  # the real binary, wherever the shim runs it
+# the CLI's dir: bin/cli, the script run direct; wrap/cli, the wrapper
+CLI_DIR = REAL.parents[1]
+
+
+def command(sc: Scenario) -> tuple[str, list[bytes]]:
+    """The CLI: its path as the caller finds it direct, its args; the real
+    binary put in place."""
+    REAL.unlink()
+    if sc.cli == "script":
+        REAL.write_text(CLI)
+        REAL.chmod(0o755)
+        return str(CLI_DIR / "bin/cli"), sc.plan.args
+    binary = f"/usr/bin/{sc.cli}"
+    REAL.symlink_to(binary)
+    args = ["-E", "^Sig(Blk|Ign|Cgt):", "/proc/self/status"] \
+        if sc.cli == "grep" else []
+    return binary, [a.encode() for a in args]
+
+
+def install():
+    """The script, run direct; the wrapper; the real binary's dir."""
+    for path, text in ((CLI_DIR / "bin/cli", CLI),
+                       (CLI_DIR / "wrap/cli", WRAPPED["wrapper"]),
+                       (REAL, "")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        path.chmod(0o755)
 
 
 def observe(sc: Scenario, tmp: Path, shimmed: bool) -> dict[str, Any]:
     """A run's observables, by name: the caller's — exit status, what
     reached it per stream, the stdin left — and the CLI's own view."""
-    installed, real, args = command(sc, tmp)
+    installed, args = command(sc)
     seen_log, read_log = tmp / "seen", tmp / "read"
     env = {**os.environ, "SEEN_LOG": str(seen_log), "READ_LOG": str(read_log),
            "PLAN": json.dumps({"ops": sc.plan.ops, "end": sc.plan.end})}
-    if shimmed:
+    trace = tmp / ("trace" if sc.recorded else "ro/trace")
+    argv, exe = [b"cli", *args], installed
+    if shimmed and sc.wrapped:
+        Path(WRAPPED["turn_env"]).write_text(
+            f"export VIVI_TRACE_DIR={shlex.quote(str(trace))}\n")
+        exe = str(CLI_DIR / "wrap/cli")
+        env["VIVI_STDIN_FD"] = str(EXTRA_FD)  # the caller's own: dropped
+    elif shimmed:
         argv, exe = [*SHIM, *args], None
-        trace = tmp / ("trace" if sc.recorded else "ro/trace")
-        env |= {"VIVI_REAL_BIN": real, "VIVI_TRACE_DIR": str(trace),
+        env |= {"VIVI_REAL_BIN": str(REAL), "VIVI_TRACE_DIR": str(trace),
                 "VIVI_NAME": "cli"}
-    else:
-        argv, exe = [b"cli", *args], installed
     stdin = Tty() if sc.plan.stdin == "tty" else offer(sc.plan, tmp)
     out = sink(sc.stdout, tmp / "out", sc.keep)
     shared = sc.stderr == "stdout" or sc.stdout == sc.stderr == "tty"
@@ -732,44 +762,47 @@ def observe(sc: Scenario, tmp: Path, shimmed: bool) -> dict[str, Any]:
         stdin.close()
         for x in dict.fromkeys((out, err)):
             x.close()
+    masks = {}
     if sc.cli == "grep" and seen["out.1"] is not None:
-        masks = dict(x.split() for x in seen.pop("out.1").decode()
-                     .splitlines() if x)
-        seen |= {f"cli.{k[:-1].lower()}": int(v, 16)
-                 for k, v in masks.items()}
+        masks = {f"cli.{k[:-1].lower()}": int(v, 16) for k, v in (
+            x.split() for x in seen.pop("out.1").decode().splitlines() if x)}
     if seen_log.exists():
         view = json.loads(seen_log.read_text())
         seen |= {f"cli.{k}": v for k, v in view.items()
-                 if k not in ("kinds", "ttys")}
+                 if k not in ("kinds", "ttys", "sigign", "sigblk", "env")}
+        masks = {f"cli.{k}": view[k] for k in ("sigign", "sigblk")}
+        seen |= {f"cli.env.{bytes.fromhex(k).decode(errors='replace')}":
+                 bytes.fromhex(v) for k, v in view["env"]}
         for fd in (0, 1, 2):
             seen[f"cli.kind.{fd}"] = view["kinds"][fd]
             seen[f"cli.tty.{fd}"] = view["ttys"][fd]
         seen["cli.read"] = read_log.read_bytes()
         seen_log.unlink()
         read_log.unlink()
+    for k, mask in masks.items():  # a signal each: cli.sigign.SIGPIPE
+        seen |= {f"{k}.{signame(n)}": True for n in range(1, 65)
+                 if mask >> (n - 1) & 1}
     return seen
 
 
-def bits(*sigs: int) -> int:
-    return sum(1 << (s - 1) for s in set(sigs))
+def signame(n: int) -> str:
+    try:
+        return signal.Signals(n).name
+    except ValueError:  # a real-time signal's
+        return f"SIG{n}"
 
 
 @dataclass(frozen=True)
 class Deviation:
-    """A difference the shim's docstring lists (`item`: its words before
-    the first colon): in the observables named by these prefixes, where
+    """A difference the docs list — `doc`: the shim's docstring; "wrapper":
+    the rig README's, the wrapper's — `item`: its words before the first
+    colon: in the observables named by these prefixes, where
     `allows(scenario, direct, shimmed)`."""
 
     item: str
     observables: tuple[str, ...]
     allows: Callable[[Scenario, Any, Any], bool]
-
-
-def lost_ignores(sc: Scenario, direct: int, shimmed: int) -> bool:
-    """Signal masks that differ only in SIGPIPE, SIGXFSZ, the caller's
-    ignoring them lost."""
-    lost = bits(*({signal.SIGPIPE, signal.SIGXFSZ} & sc.ignored))
-    return (direct ^ shimmed) & ~lost == 0
+    doc: str = "shim"
 
 
 def write_error(sc: Scenario, direct: Any, shimmed: Any) -> bool:
@@ -786,13 +819,20 @@ DEVIATIONS = [
               lambda sc, d, s: s is False),
     Deviation("stdout and stderr",
               ("status", "out.", "stdin.rest", "cli.read"), write_error),
-    Deviation("SIGPIPE and SIGXFSZ", ("cli.sigign",), lost_ignores),
+    Deviation("SIGPIPE and SIGXFSZ",
+              ("cli.sigign.SIGPIPE", "cli.sigign.SIGXFSZ"),
+              lambda sc, d, s: s is None),
     Deviation("SIGPIPE and SIGXFSZ", ("status", "out.2"),
               lambda sc, d, s: sc.cli == "yes"
               and signal.SIGPIPE in sc.ignored - sc.blocked),
     Deviation("a script", ("cli.argv",), lambda sc, d, s: d[1:] == s[1:]),
     Deviation("a script", ("out.",), lambda sc, d, s: sc.cli == "script"
               and s.replace(b"/real/cli", b"/bin/cli") == d),
+    Deviation("SIGCHLD", ("cli.sigign.SIGCHLD",),
+              lambda sc, d, s: sc.wrapped and s is None, doc="wrapper"),
+    Deviation("PWD", ("cli.env.PWD",),
+              lambda sc, d, s: sc.wrapped and s == os.getcwdb(),
+              doc="wrapper"),
 ]
 TRIGGERED: set[int] = set()  # DEVIATIONS' indices, once seen
 
@@ -805,10 +845,6 @@ def differential(sc: Scenario):
     difference the caller or the CLI can see but DEVIATIONS'."""
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
-        for where in ("bin", "real"):
-            (tmp / where).mkdir()
-            (tmp / where / "cli").write_text(CLI)
-            (tmp / where / "cli").chmod(0o755)
         (tmp / "ro").mkdir(0o555)
         direct = observe(sc, tmp, shimmed=False)
         shimmed = observe(sc, tmp, shimmed=True)
@@ -825,19 +861,29 @@ def differential(sc: Scenario):
     assert not unexplained, "\n".join(unexplained)
 
 
-def documented() -> list[str]:
-    """The shim docstring's deviations, each by its words before the first
-    colon: the list after "but for:"."""
-    doc = Path("/opt/rig/lib/shim.py").read_text()
-    items = doc.split("but for:\n", 1)[1].split("\n\n", 1)[0]
-    return [x.split(":", 1)[0].strip()
-            for x in ("\n" + items).split("\n- ")[1:]]
+def documented() -> dict[str, list[str]]:
+    """The deviations the docs list, each by its words before the first
+    colon, by Deviation.doc: the shim docstring's list after "but for:";
+    the rig README's sublist after "and the wrapper's"."""
+    shim = Path("/opt/rig/lib/shim.py").read_text()
+    items = shim.split("but for:\n", 1)[1].split("\n\n", 1)[0]
+    readme = Path("/opt/props/rig-README.md").read_text()
+    lines = readme.split("and the wrapper's", 1)[1].splitlines()[1:]
+    wrapper = []
+    for line in lines:
+        if not line.startswith("  - "):
+            break
+        wrapper.append(line[4:].split(":", 1)[0])
+    return {"shim": [x.split(":", 1)[0].strip()
+                     for x in ("\n" + items).split("\n- ")[1:]],
+            "wrapper": wrapper}
 
 
 def deviations_documented():
-    """Each allowed deviation is one the shim's docstring lists."""
-    stray = {e.item for e in DEVIATIONS} - set(documented())
-    assert not stray, f"not in the shim's docstring: {stray}"
+    """Each allowed deviation is one the docs list."""
+    docs = documented()
+    stray = {(e.doc, e.item) for e in DEVIATIONS if e.item not in docs[e.doc]}
+    assert not stray, f"not in the docs: {stray}"
 
 
 def show(x) -> str:
@@ -869,6 +915,7 @@ if __name__ == "__main__":
     extra = os.open(os.devnull, os.O_RDONLY)
     os.dup2(extra, EXTRA_FD, inheritable=False)
     os.close(extra)
+    install()
     for test in (invocation, signals, forwarded, not_run, keep_cut,
                  deviations_documented, differential):
         check(test)
