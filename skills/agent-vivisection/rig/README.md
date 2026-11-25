@@ -72,6 +72,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
   - an image command traced in place keeps its own path: called by it, the wrapper is bypassed
   - shell functions or aliases its agent CLI defines come before PATH: one under a tool's name bypasses the wrapper — `type -a` shows it, `which` misses it (seen: claude — its README)
 - a CLI run through the shim as without it, but for what `lib/shim.py`'s docstring lists
+  - and the wrapper's: a cwd removed while in it, its `sh` warns on stderr (`getcwd() failed`)
 - MCP servers through its agent CLI only — launched via `lib/mcp-proxy.py`, binaries off PATH
 - its runner's credentials — the agent CLI runs as the AUT's user (redaction: Usage, above)
 

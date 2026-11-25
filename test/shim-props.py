@@ -67,7 +67,7 @@ if end == "signal":
     time.sleep(10)
 sys.exit(arg)
 """
-STDIN = ["pipe", "socket", "file", "devnull", "closed"]
+STDIN = ["pipe", "socket", "file", "devnull", "closed", "wronly"]
 # fatal by default — the shim, too, dies by them
 FATAL = [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGILL,
          signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGKILL,
@@ -131,6 +131,17 @@ class Offer:
 class Closed(Offer):
     def preexec(self):  # after the shim's fd 0 is set: closed
         os.close(0)
+
+
+class WriteOnly(Offer):
+    """A pipe's write end: the CLI's reads fail, nothing read."""
+
+    def __init__(self):
+        self.r, self.fd = os.pipe()
+
+    def close(self):
+        os.close(self.r)
+        os.close(self.fd)
 
 
 class File(Offer):
@@ -222,7 +233,7 @@ class Socket(Stream):
 def offer(plan: Plan, tmp: Path) -> Offer:
     kinds = {"pipe": lambda: Pipe(plan), "socket": lambda: Socket(plan),
              "file": lambda: File(tmp / "stdin", plan), "devnull": Offer,
-             "closed": Closed}
+             "closed": Closed, "wronly": WriteOnly}
     return kinds[plan.stdin]()
 
 

@@ -275,7 +275,7 @@ def shim_fidelity(tmp, base, turn):
     the CLI reads — a `while read` loop around it, a slow producer, a
     partial reader; SIGPIPE; signals forwarded, a death by one re-raised;
     argv[0] its name, no VIVI_* in its env; odd argv bytes; a closed
-    stdout."""
+    stdout; a directory as stdin."""
     s = SessionDir(tmp / "s9")
     tools = [x for t in ("stat", "head", "yes", "sleep", "env")
              for x in ("--tool", t)]
@@ -299,6 +299,7 @@ def shim_fidelity(tmp, base, turn):
             ("env", "env | grep -c ^VIVI_"),
             ("badarg", "stat $'\\xff' >/dev/null 2>&1; echo $?"),
             ("closed", "stat -c %n / >&-; echo $?"),
+            ("dirin", "stat -L -c %F /dev/stdin < /; echo $?"),
         ]:
             print(name, repr(sh(cmd)))
     """)
@@ -331,6 +332,9 @@ def shim_fidelity(tmp, base, turn):
     closed = out.get("closed", "")
     check(closed.startswith("1\n") and "Traceback" not in closed,
           "a closed stdout: closed for the CLI too")
+    check(out.get("dirin") == "directory\n0\n"
+          and any(x["argv"][-1] == "/dev/stdin" for x in by.get("stat", [])),
+          "a directory as stdin: the CLI's, the call traced")
     rig("stop", s.path)
 
 

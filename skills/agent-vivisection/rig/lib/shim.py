@@ -12,6 +12,8 @@ Env — VIVI_* reach neither the CLI nor its children:
                         127 and a refused record (default 0: none)
   VIVI_NAME             the CLI's argv[0], and in records (default: the
                         invoked name)
+  VIVI_STDIN_FD         where a wrapper moved fd 0, put back first:
+                        Python won't start with a directory as its stdin
 
 The CLI runs as its caller would run it — fds, env, argv[0], exit status,
 death by a signal, signals it ignores — but for:
@@ -158,6 +160,14 @@ def is_closed(fd: int) -> bool:
         return False
     except OSError:
         return True
+
+
+def stdin_back(moved: str | None) -> None:
+    """fd 0, which a wrapper moved to fd `moved` (VIVI_STDIN_FD), in place
+    again."""
+    if moved:
+        os.dup2(int(moved), 0)
+        os.close(int(moved))
 
 
 def hold(fds: Iterable[int]) -> None:
@@ -455,7 +465,10 @@ def tee_func() -> Tee | None:
 
 
 def stdin_of() -> Stdin:
-    """fd 0's handling, by its kind."""
+    """fd 0's handling, by its kind; one not open for reading, as is: the
+    CLI's reads fail, as they would."""
+    if fcntl.fcntl(0, fcntl.F_GETFL) & os.O_ACCMODE == os.O_WRONLY:
+        return Inherited()
     mode = os.fstat(0).st_mode
     if stat.S_ISREG(mode):
         try:
@@ -704,9 +717,10 @@ def die_by(sig: int) -> NoReturn:
 
 
 def main() -> int:
+    env = os.environ
+    stdin_back(env.get("VIVI_STDIN_FD"))
     shut = [fd for fd in (0, 1, 2) if is_closed(fd)]
     hold(shut)
-    env = os.environ
     name = env.get("VIVI_NAME") or os.path.basename(sys.argv[0])
     real, trace = env["VIVI_REAL_BIN"], env["VIVI_TRACE_FILE"]
     cap = int(env.get("VIVI_MAX_INVOCATIONS") or 0)

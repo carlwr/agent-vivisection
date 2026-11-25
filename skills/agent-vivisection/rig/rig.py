@@ -91,10 +91,20 @@ exec {" ".join(PY)} {LIB / "mcp-call.py"} "$@"
 # from the AUT's cwd on sys.path
 SHIM = [*PY, "-P", "-c", f'import sys; sys.path.insert(0, "{LIB}"); '
         "import shim; sys.exit(shim.main())"]
+# Python won't start with a directory as its stdin: the wrapper moves one to
+# a free fd, the shim puts it back (VIVI_STDIN_FD)
 WRAPPER = """\
 #!/bin/sh
 export VIVI_NAME={name} VIVI_REAL_BIN={real}
 . {turn_env}
+if [ -d /dev/stdin ]; then
+  for fd in 3 4 5 6 7 8 9; do
+    [ -h /proc/$$/fd/$fd ] && continue
+    eval "exec $fd<&0 0</dev/null"
+    export VIVI_STDIN_FD=$fd
+    break
+  done
+fi
 exec {shim} "$@"
 """
 
