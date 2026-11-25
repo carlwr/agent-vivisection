@@ -36,13 +36,9 @@ A fact lives in one place: copies drift.
 - code alike: one definition; derive text where code can
 - a new or changed fact: search for copies first; collapse them
 
-## Python
+## Python and skill docs
 
-After editing Python: `dev/check`, then the self-tests — `DEVELOPMENT.md`, Checks.
-
-## Skill docs
-
-Before editing them: `DEVELOPMENT.md`, Skill docs.
+See `DEVELOPMENT.md`.
 
 ## Git; commits
 

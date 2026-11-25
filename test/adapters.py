@@ -4,7 +4,7 @@ adapters' `collect` against recorded turns, and the deepseek adapter's agent
 loop against a scripted API.
 
 Also: each adapter's auth choice, and --info's credential names and API
-hosts.
+hosts; scripts/commands.py reading each runner's transcripts.
 
 Fixtures: fixtures/<runner>/turn-N/, recorded turns as the rig copied them
 out — the transcript, and final.txt and usage.json as the adapter made them.
@@ -33,6 +33,7 @@ from unittest import mock
 
 T = Path(__file__).resolve().parent
 RIG = T.parent / "skills" / "agent-vivisection" / "rig"
+SCRIPTS = RIG.parent / "scripts"
 if sys.version_info < (3, 11):
     sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
              f"not {sys.version.split()[0]}")
@@ -49,14 +50,21 @@ def check(ok, what):
         fails.append(what)
 
 
-def adapter(name):
-    """runners/NAME/adapter.py as a module; its main left unrun."""
-    path = RIG / "runners" / name / "adapter.py"
-    spec = importlib.util.spec_from_file_location(f"{name}_adapter", path)
+def script(path, name):
+    """A script as a module; its main left unrun."""
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader  # a .py path given
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def adapter(name):
+    """runners/NAME/adapter.py as a module."""
+    return script(RIG / "runners" / name / "adapter.py", f"{name}_adapter")
+
+
+commands = script(SCRIPTS / "commands.py", "commands")
 
 
 def recorded(tmp):
@@ -79,6 +87,13 @@ def recorded(tmp):
                   and asdict(usage) == expected,
                   f"{name} {td.path.name}: final.txt and usage.json "
                   "reproduced")
+        read = commands.READERS.get(name)
+        ran = [c for td in SessionDir(fixture).turns()
+               for c in (read(td) if read else [])]
+        check(any("tool" in command for command, _ in ran)
+              and all(isinstance(code, int) for _, code in ran),
+              f"{name}: commands.py finds the recorded turns' commands, "
+              "their exit statuses")
 
 
 def reply(content="", calls=(), reasoning=None, hit=0, miss=0, out=0):
@@ -157,6 +172,9 @@ def deepseek(tmp):
     rc, out = deepseek_turn(tmp, api)
     log = read_json(out.path / "transcript.json")
     check(rc == 0 and out.final.read_text() == "done", "answer: exit 0, final")
+    check(list(commands.deepseek(out)) == [("printf hi", 0),
+                                          (r"printf '\267x'", 0)],
+          "commands.py: the transcript's bash commands")
     functions = [f["function"]["name"] for f in api.requests[0]["tools"]]
     check(functions == ["bash", "echo__echo", "echo__exit"],
           "functions: bash, MCP tools as <server>__<tool>")
@@ -194,6 +212,15 @@ def deepseek(tmp):
           and read_json(out.usage)["stop"] == "wrap_up"
           and read_json(out.usage)["model_calls"] == 2,
           "--wrap-up: at the round cap, one tools-off call; stop wrap_up")
+
+    api = Api(reply(calls=[("c1", "bash", {"command": "printf x; exit 3"}),
+                           ("c2", "bash", {"command": " "})]),
+              reply("ok"))
+    rc, out = deepseek_turn(tmp / "commands", api)
+    check(list(commands.deepseek(out))
+          == [("printf x; exit 3", 3), (" ", None)],
+          "commands.py reads the adapter's transcript: an exit status; none "
+          "for the adapter's own ERROR")
 
     api = Api(http_error(400, b'{"error": {"message": "unknown variant"}}'))
     rc, out = deepseek_turn(tmp / "fresh", api)

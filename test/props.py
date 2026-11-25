@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Property tests (Hypothesis): no model, no API. On the host: trace
 records' JSONL round trip, mcp-proxy passing lines through both ways and
-ending as its server does, credential redaction, the shim's keep limit. In
+ending as its server does, credential redaction, session.json's round trip,
+transcripts read leniently, the egress filter's request lines and host
+rules; the scripts' merge over turns, intervals, sign test and tables. In
 the rig's base image: the shim — test/shim-props.py. Needs docker, the base
 image, and uv: it installs the locked Hypothesis for the image's Python —
-from PyPI on a cold cache. About 20 seconds.
+from PyPI on a cold cache. About 30 seconds.
 
 Usage: props.py
 """
@@ -12,11 +14,14 @@ import importlib.util
 import json
 import platform
 import random
+import re
 import signal
 import subprocess
 import sys
 import tempfile
 import traceback
+from fractions import Fraction
+from math import comb, isclose
 from pathlib import Path
 from typing import Any
 
@@ -26,16 +31,33 @@ from hypothesis import strategies as st
 T = Path(__file__).resolve().parent
 RIG = T.parent / "skills" / "agent-vivisection" / "rig"
 LIB = RIG / "lib"
+SCRIPTS = RIG.parent / "scripts"
 if sys.version_info < (3, 11):
     sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
              f"not {sys.version.split()[0]}")
 sys.path[:0] = [str(LIB), str(RIG)]  # the modules below
 import tracelog
 from rig import AUT_LIMITS, BASE, CONTAINER_PREFIX, REDACTED, SHIM, scrub
+from session import Egress, Session, SessionDir, Tool, jsonl
 
 PY = [sys.executable, "-E", "-s"]  # as the rig runs its lib
 PROXY = LIB / "mcp-proxy.py"
 fails = []
+
+
+def script(path: Path) -> Any:
+    """A script, imported — its name may not be a module's."""
+    spec = importlib.util.spec_from_file_location(
+        path.stem.replace("-", "_"), path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+egress = script(LIB / "egress.py")
+summarize = script(SCRIPTS / "summarize.py")
+tabulate = script(SCRIPTS / "tabulate.py")
 
 # any text: lone surrogates too — an MCP message's JSON may escape them
 text = st.text(st.characters(exclude_categories=()), max_size=20)
@@ -74,23 +96,15 @@ def trace_round_trip(records: list[tracelog.Message]):
         assert tracelog.messages(trace, strict=True) == paired(records)
 
 
-def script(path: Path) -> Any:
-    """A script, imported — its name may not be a module's."""
-    spec = importlib.util.spec_from_file_location(
-        path.stem.replace("-", "_"), path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 mcp_parse = script(PROXY).parse  # a line's `msg`, as the proxy records it
 
 
-# a line: JSON, ASCII-escaped or not — or any bytes
+# a line: JSON, ASCII-escaped or not — a lone surrogate unescaped, as bytes
+# not UTF-8 — or any bytes
 lines = st.one_of(
     st.tuples(json_values, st.booleans()).map(
-        lambda v: json.dumps(v[0], ensure_ascii=v[1]).encode()),
+        lambda v: json.dumps(v[0], ensure_ascii=v[1])
+        .encode("utf-8", "surrogatepass")),
     st.binary(max_size=40).map(lambda b: b.replace(b"\n", b"")))
 
 
@@ -169,6 +183,186 @@ def redaction(data: bytes, secrets: list[bytes]):
     assert scrub(data, secrets) == want
 
 
+# JSON values as session.json and transcripts hold them: no lone surrogates
+plain = st.text(max_size=8)
+plain_json = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False)
+    | plain,
+    lambda kids: st.lists(kids, max_size=3)
+    | st.dictionaries(plain, kids, max_size=3),
+    max_leaves=8)
+sessions = st.builds(
+    Session, variant=st.none() | st.dictionaries(plain, plain_json),
+    tools=st.dictionaries(plain, st.builds(Tool, sha256=..., active=...),
+                          max_size=3),
+    egress=st.none() | st.builds(Egress, allow=..., seen=...),
+    files=..., settings=..., labels=..., turns=..., runner_version=...,
+    rig_revision=..., runner_env=..., credentials=..., stopped=...)
+
+
+@settings(max_examples=200)
+@given(sessions)
+def session_round_trip(session: Session):
+    """What session.json saves, it loads back."""
+    with tempfile.TemporaryDirectory() as d:
+        sdir = SessionDir(Path(d))
+        session.save(sdir)
+        assert Session.load(sdir) == session
+
+
+# strings as a lax runner writes them: raw control characters, separators
+# str.splitlines() would split at, U+FFFD standing in for bytes not UTF-8
+odd = st.text(st.characters(exclude_categories=("Cs",))
+              | st.sampled_from("\r\x00\x1b\x0b\x0c\x1c\x85 �"),
+              max_size=8)
+loose_json = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False)
+    | odd,
+    lambda kids: st.lists(kids, max_size=3)
+    | st.dictionaries(odd, kids, max_size=3),
+    max_leaves=8)
+
+
+def loose(v: Any) -> str:
+    """v as JSON, its strings' characters raw but for \\, " and \n."""
+    if isinstance(v, str):
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"') \
+            .replace("\n", "\\n") + '"'
+    if isinstance(v, list):
+        return "[" + ", ".join(map(loose, v)) + "]"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{loose(k)}: {loose(x)}"
+                               for k, x in v.items()) + "}"
+    return json.dumps(v)
+
+
+@settings(max_examples=300)
+@given(st.lists(loose_json, max_size=5))
+def transcript_lines(values: list[Any]):
+    """A runner's JSONL, as session.jsonl reads it: each line's value, raw
+    control characters and all; bytes not UTF-8, as U+FFFD."""
+    data = "".join(loose(v) + "\n" for v in values).encode()
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "transcript.jsonl"
+        f.write_bytes(data.replace("�".encode(), b"\xff"))
+        assert list(jsonl(f)) == values
+
+
+labels = st.from_regex(r"[a-z0-9]([a-z0-9-]{0,6}[a-z0-9])?", fullmatch=True)
+hostnames = st.lists(labels, min_size=1, max_size=4).map(".".join)
+# a port, as a request line may spell it: digits, other numerals, junk
+port_texts = st.integers(0, 1 << 20).map(str) \
+    | st.text(st.sampled_from("0123456789\xb2\xb3\xb9٣:"), max_size=7)
+
+
+@settings(max_examples=500)
+@given(st.text(max_size=40)
+       | st.tuples(st.sampled_from(["CONNECT", "GET"]),
+                   hostnames | st.text(max_size=8), port_texts)
+       .map(lambda t: f"{t[0]} {t[1]}:{t[2]} HTTP/1.1"))
+def egress_request_line(line: str):
+    """Any request line parses — the filter logs it — never raising; a port,
+    if found, is a TCP port."""
+    req = egress.target(line)
+    assert req.port is None or 0 < req.port < 1 << 16, req
+
+
+@settings(max_examples=300)
+@given(hostnames | st.ip_addresses(v=6).map(str), st.integers(1, 65535))
+def egress_connect(host: str, port: int):
+    """A CONNECT line's host — an IPv6 address bracketed — and port, read
+    back as sent."""
+    shown = f"[{host}]" if ":" in host else host
+    assert egress.target(f"CONNECT {shown}:{port} HTTP/1.1") \
+        == egress.Request("CONNECT", host, port)
+
+
+@settings(max_examples=300)
+@given(hostnames, hostnames, labels)
+def egress_rules(host: str, domain: str, label: str):
+    """`*`: any host; a name: that host alone, whatever its case or root
+    dot; `.domain`: the domain and its subdomains — not a name that merely
+    ends in it."""
+    sub = f"{label}.{domain}"
+    assert egress.allowed(host, ["*"])
+    assert egress.allowed(host.upper() + ".", [host])
+    assert egress.allowed(host, [host.upper() + "."])
+    assert egress.allowed(sub, ["." + domain])
+    assert egress.allowed(domain, ["." + domain.upper()])
+    assert not egress.allowed(sub, [domain])
+    assert not egress.allowed(label + domain, ["." + domain])
+
+
+scalars = st.none() | st.booleans() | st.integers(-3, 3)
+turn_records = st.fixed_dictionaries({}, optional={
+    "s": st.none() | st.sampled_from(["a", "b"]), "n": scalars,
+    "d": st.dictionaries(st.sampled_from("pq"),
+                         scalars | st.sampled_from(["a", "b"]),
+                         max_size=2)})
+
+
+@settings(max_examples=300)
+@given(st.lists(turn_records, max_size=5), st.randoms())
+def session_merge(turns: list[dict[str, Any]], rnd: random.Random):
+    """summarize --sessions' merge over turns: their order immaterial; a
+    string, the one all turns that have it share — else null, however many
+    agree."""
+    shuffled = rnd.sample(turns, len(turns))
+    assert summarize.merged(turns) == summarize.merged(shuffled)
+    strings = {t["s"] for t in turns if t.get("s") is not None}
+    want = strings.pop() if len(strings) == 1 else None
+    assert (summarize.merged(turns) or {}).get("s") == want
+
+
+@settings(max_examples=300)
+@given(st.integers(1, 5000).flatmap(
+    lambda n: st.tuples(st.integers(0, n), st.just(n))))
+def rate_interval(kn: tuple[int, int]):
+    """A rate's Wilson interval: within [0, 1], around k/n; k of n's mirrors
+    n-k of n's."""
+    k, n = kn
+    lo, hi = tabulate.wilson(k, n)
+    lo2, hi2 = tabulate.wilson(n - k, n)
+    eps = 1e-12
+    assert 0 <= lo <= k / n + eps and k / n - eps <= hi <= 1, (lo, hi)
+    assert isclose(lo2, 1 - hi, abs_tol=eps) \
+        and isclose(hi2, 1 - lo, abs_tol=eps), (lo, hi, lo2, hi2)
+
+
+@settings(max_examples=300)
+@given(st.integers(0, 80), st.integers(0, 80))
+def sign_test(a: int, b: int):
+    """The sign test's p: the chance, at 1/2 each way, of a split at least
+    as lopsided as a against b."""
+    n = a + b
+    p = tabulate.sign_p(a, b)
+    if not n:
+        assert p is None
+        return
+    tail = sum(comb(n, i) for i in range(n + 1)
+               if abs(2 * i - n) >= abs(2 * a - n))
+    assert p is not None and isclose(p, Fraction(tail, 2 ** n),
+                                     rel_tol=1e-12), p
+
+
+cells = st.text(max_size=6) | st.integers() | st.none() \
+    | st.floats(allow_nan=False)
+
+
+@settings(max_examples=300)
+@given(st.lists(st.text(min_size=1, max_size=6), min_size=1, max_size=4,
+                unique=True).flatmap(
+    lambda head: st.lists(st.fixed_dictionaries(dict.fromkeys(head, cells)),
+                          min_size=1, max_size=4)))
+def markdown_table(recs: list[dict[str, Any]]):
+    """tabulate's table: a line per row, each with the columns' cells —
+    whatever text is in them."""
+    lines = tabulate.markdown(recs).splitlines()
+    assert len(lines) == len(recs) + 2, lines
+    for line in lines:
+        assert len(re.findall(r"(?<!\\)\|", line)) == len(recs[0]) + 1, line
+
+
 def shim_props() -> bool:
     """test/shim-props.py, run in the base image, Hypothesis copied in."""
     probe = "import sys; print(*sys.version_info[:2], sep='.')"
@@ -224,7 +418,10 @@ def check(test):
 if __name__ == "__main__":
     print(f"host: Python {platform.python_version()}", flush=True)
     for test in (trace_round_trip, mcp_passthrough, mcp_server_end,
-                 redaction, shim_props):
+                 redaction, session_round_trip, transcript_lines,
+                 egress_request_line, egress_connect, egress_rules,
+                 session_merge, rate_interval, sign_test, markdown_table,
+                 shim_props):
         check(test)
     print(f"{len(fails)} failed" if fails else "all passed")
     sys.exit(1 if fails else 0)
