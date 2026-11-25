@@ -8,6 +8,10 @@ the rest left for the next reader — a pipe, socket, file, /dev/null, closed
 — fed at any pace; its output, argv, exit status or death by a signal;
 signals sent to the shim, at any point; a CLI that can't start. And the
 run's record, of all that, cut at the keep limit.
+
+Differential: a scenario run direct and through the shim, all the caller
+and the CLI can observe compared — any difference one the shim's docstring
+lists (DEVIATIONS), or the property fails.
 """
 import json
 import os
@@ -16,12 +20,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 import traceback
-from collections.abc import Container
-from dataclasses import dataclass
+from collections.abc import Callable, Container
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 sys.path[:0] = ["/opt/props/site", "/opt/rig/lib"]  # props.py's copies
 from hypothesis import HealthCheck, given, settings
@@ -32,20 +38,31 @@ import tracelog
 
 SHIM = json.loads(os.environ["SHIM"])
 # the CLI: runs the plan in $PLAN — reads (each up to N bytes, or EOF),
-# writes, sleeps, then an exit or a signal; logs what it read, its argv,
-# whether its fd 0 is open
+# writes, sleeps, then an exit or a signal; logs what it read, and what it
+# finds as it starts: argv, std fds, open fds, signal masks, env, cwd
 CLI = r"""#!/usr/bin/python3
-import json, os, signal, sys, time
+import json, os, signal, stat, sys, time
+def kind(fd):
+    try:
+        return stat.filemode(os.fstat(fd).st_mode)[0]  # p: a pipe
+    except OSError:
+        return "closed"
+with open("/proc/self/status") as f:
+    masks = dict(x.split(":") for x in f if x.startswith(("SigIgn", "SigBlk")))
+pythons = 1 << signal.SIGPIPE - 1 | 1 << signal.SIGXFSZ - 1  # Python's own
+seen = {"argv": [os.fsencode(a).hex() for a in sys.argv],
+        "kinds": [kind(fd) for fd in (0, 1, 2)],
+        "ttys": [os.isatty(fd) for fd in (0, 1, 2)],
+        "fds": sorted(map(int, os.listdir("/proc/self/fd"))),
+        "sigign": int(masks["SigIgn"], 16) & ~pythons,
+        "sigblk": int(masks["SigBlk"], 16),
+        "env": sorted([k.hex(), v.hex()] for k, v in os.environb.items()),
+        "cwd": os.getcwd()}
 for sig in (signal.SIGINT, signal.SIGPIPE, signal.SIGXFSZ):
     signal.signal(sig, signal.SIG_DFL)  # Python's own: a C CLI's defaults
-try:
-    fd0 = bool(os.fstat(0))
-except OSError:
-    fd0 = False
 plan = json.loads(os.environ["PLAN"])
 with open(os.environ["SEEN_LOG"], "w") as f:
-    json.dump({"argv": [os.fsencode(a).hex() for a in sys.argv],
-               "fd0": fd0}, f)
+    json.dump(seen, f)
 log = open(os.environ["READ_LOG"], "wb", buffering=0)
 for op, arg in plan["ops"]:
     if op == "read":
@@ -62,9 +79,8 @@ for op, arg in plan["ops"]:
         while data:
             data = data[os.write(1 if op == "out" else 2, data):]
 end, arg = plan["end"]
-if end == "signal":
+if end == "signal":  # delivered before kill() returns — unless ignored
     os.kill(os.getpid(), arg)
-    time.sleep(10)
 sys.exit(arg)
 """
 STDIN = ["pipe", "socket", "file", "devnull", "closed", "wronly"]
@@ -75,6 +91,14 @@ FATAL = [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGILL,
          signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGKILL,
          signal.SIGUSR1, signal.SIGSEGV, signal.SIGUSR2, signal.SIGPIPE,
          signal.SIGALRM, signal.SIGTERM, signal.SIGSYS]
+# signals the shim forwards to the CLI: all but the uncatchable, job
+# control's, those its own I/O and limits raise, and faults
+FORWARDED = sorted(signal.valid_signals() - {
+    signal.SIGKILL, signal.SIGSTOP,
+    signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU, signal.SIGCONT,
+    signal.SIGCHLD, signal.SIGPIPE, signal.SIGXFSZ, signal.SIGXCPU,
+    signal.SIGSEGV, signal.SIGBUS, signal.SIGFPE, signal.SIGILL,
+    signal.SIGTRAP, signal.SIGSYS})
 fails = []
 
 
@@ -285,7 +309,8 @@ def invocation(plan: Plan):
     assert (p.stdout, p.stderr or b"") == (out, err), \
         f"output: {show(p.stdout)}, {show(p.stderr)}"
     assert argv[1:] == plan.args, f"argv: {show(argv)}"
-    assert seen["fd0"] == (plan.stdin != "closed"), f"fd 0: {seen}"
+    assert (seen["kinds"][0] != "closed") == (plan.stdin != "closed"), \
+        f"fd 0: {seen}"
     assert p.returncode == (arg if end == "exit" else -arg), \
         f"status: {p.returncode}"
     assert len(records) == 1, f"records: {show(records)}"
@@ -385,7 +410,7 @@ DEFAULT_IGNORED = {signal.SIGWINCH, signal.SIGURG}
 
 @settings(max_examples=60, deadline=None, database=None, print_blob=True,
           suppress_health_check=[HealthCheck.too_slow])
-@given(st.sampled_from([*shim.FORWARDED, signal.SIGKILL]), st.booleans(),
+@given(st.sampled_from([*FORWARDED, signal.SIGKILL]), st.booleans(),
        st.booleans())
 def forwarded(sig: int, ignored: bool, handles: bool):
     """A signal sent to the shim once the CLI runs, as if sent to the CLI:
@@ -500,6 +525,320 @@ def keep_limit(chunks: list[bytes], keep: int):
                                       else []), show(r)
 
 
+# --- differential: direct vs through the shim ---
+
+OUT_KINDS = ["pipe", "socket", "file", "devnull", "full", "closed", "tty"]
+# signal dispositions a caller may hand the CLI: ignored, blocked
+IGNORABLE = [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGUSR1,
+             signal.SIGALRM, signal.SIGTERM, signal.SIGPIPE, signal.SIGXFSZ,
+             signal.SIGCHLD, signal.SIGTSTP, signal.SIGWINCH]
+BLOCKABLE = [signal.SIGHUP, signal.SIGINT, signal.SIGUSR2, signal.SIGTERM,
+             signal.SIGPIPE, signal.SIGCHLD]
+EXTRA_FD = 100  # the caller's, past the std fds — e.g. a `<(...)`
+CHUNK = 1 << 16
+
+
+@dataclass
+class Scenario:
+    plan: Plan  # its stdin, and the scripted CLI's
+    cli: str  # "script": CLI; "grep": a C CLI printing its signal masks;
+    #           "yes": one writing without end
+    stdout: str  # OUT_KINDS'
+    stderr: str  # OUT_KINDS', or "stdout": 2>&1
+    ignored: frozenset[int]
+    blocked: frozenset[int]
+    keep: int | None  # stdout's reader closes past this many bytes
+
+
+@st.composite
+def scenarios(draw) -> Scenario:
+    plan = replace(draw(plans()), stdin=draw(st.sampled_from([*STDIN,
+                                                              "tty"])))
+    cli = draw(st.sampled_from(["script", "grep", "yes"]))
+    if cli == "yes":  # ended by its reader only
+        stdout = draw(st.sampled_from(["pipe", "socket"]))
+        keep = draw(st.integers(0, 200_000))
+    else:
+        stdout, keep = draw(st.sampled_from(OUT_KINDS)), None
+    stderr = draw(st.sampled_from([*OUT_KINDS, "stdout"]))
+    if stderr == "stdout" and stdout == "closed":
+        stderr = "closed"
+    ignored = draw(st.frozensets(st.sampled_from(IGNORABLE)))
+    blocked = draw(st.frozensets(st.sampled_from(BLOCKABLE)))
+    return Scenario(plan, cli, stdout, stderr, ignored, blocked, keep)
+
+
+class Tty(Offer):
+    """A terminal, nothing typed: a read returns at once, empty."""
+
+    def __init__(self):
+        self.master, self.fd = os.openpty()
+        attrs = termios.tcgetattr(self.fd)
+        attrs[3] &= ~(termios.ICANON | termios.ECHO)
+        attrs[6][termios.VMIN] = attrs[6][termios.VTIME] = 0
+        termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+
+    def close(self):
+        os.close(self.fd)
+        os.close(self.master)
+
+
+class Sink:
+    """Where a caller points the CLI's stdout or stderr: the fd it hands
+    over; after the run, what reached it — None: nothing to see."""
+
+    fd: int = subprocess.DEVNULL
+
+    def start(self):
+        pass
+
+    def got(self) -> bytes | None:
+        return None
+
+    def close(self):
+        pass
+
+
+class DevFull(Sink):
+    def __init__(self):
+        self.fd = os.open("/dev/full", os.O_WRONLY)
+
+    def close(self):
+        os.close(self.fd)
+
+
+class OutFile(Sink):
+    def __init__(self, path: Path):
+        self.path = path
+        self.fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+
+    def got(self):
+        return self.path.read_bytes()
+
+    def close(self):
+        os.close(self.fd)
+
+
+class Drained(Sink):
+    """A pipe's, socket's or terminal's far end, read on a thread to EOF
+    — or to `keep` bytes, then closed: a reader that quits early."""
+
+    def __init__(self, ours: int, theirs: int, keep: int | None):
+        self.ours, self.fd, self.keep = ours, theirs, keep
+        self.data = bytearray()
+        self.reader = threading.Thread(target=self.drain)
+
+    def start(self):
+        os.close(self.fd)  # the CLI's: EOF once it lets go
+        self.reader.start()
+
+    def drain(self):
+        while self.keep is None or len(self.data) < self.keep:
+            want = CHUNK if self.keep is None \
+                else min(CHUNK, self.keep - len(self.data))
+            try:
+                chunk = os.read(self.ours, want)
+            except OSError:  # a terminal's, its last writer gone: EIO
+                break
+            if not chunk:
+                break
+            self.data += chunk
+        os.close(self.ours)
+
+    def got(self):
+        self.reader.join(timeout=60)
+        return bytes(self.data)
+
+
+def sink(kind: str, path: Path, keep: int | None) -> Sink:
+    if kind == "pipe":
+        return Drained(*os.pipe(), keep)
+    if kind == "socket":
+        ours, theirs = socket.socketpair()
+        return Drained(ours.detach(), theirs.detach(), keep)
+    if kind == "tty":
+        return Drained(*os.openpty(), keep)
+    if kind == "file":
+        return OutFile(path)
+    if kind == "full":
+        return DevFull()
+    return Sink()  # /dev/null; closed: by the caller's setup
+
+
+def caller(sc: Scenario) -> Callable[[], None]:
+    """The caller's setup of the process it starts: the std fds it closed,
+    the signals it ignores and blocks."""
+    kinds = (sc.plan.stdin, sc.stdout, sc.stderr)
+    shut = [fd for fd, kind in enumerate(kinds) if kind == "closed"]
+
+    def setup():
+        for fd in shut:
+            os.close(fd)
+        for sig in sc.ignored:
+            signal.signal(sig, signal.SIG_IGN)
+        signal.pthread_sigmask(signal.SIG_BLOCK, sc.blocked)
+    return setup
+
+
+def command(sc: Scenario, tmp: Path) -> tuple[str, str, list[bytes]]:
+    """The CLI: its path as the caller finds it, the real binary's, its
+    args."""
+    if sc.cli == "grep":
+        args = ["-E", "^Sig(Blk|Ign|Cgt):", "/proc/self/status"]
+        return "/usr/bin/grep", "/usr/bin/grep", [a.encode() for a in args]
+    if sc.cli == "yes":
+        return "/usr/bin/yes", "/usr/bin/yes", []
+    return str(tmp / "bin/cli"), str(tmp / "real/cli"), sc.plan.args
+
+
+def observe(sc: Scenario, tmp: Path, shimmed: bool) -> dict[str, Any]:
+    """A run's observables, by name: the caller's — exit status, what
+    reached it per stream, the stdin left — and the CLI's own view."""
+    installed, real, args = command(sc, tmp)
+    seen_log, read_log = tmp / "seen", tmp / "read"
+    env = {**os.environ, "SEEN_LOG": str(seen_log), "READ_LOG": str(read_log),
+           "PLAN": json.dumps({"ops": sc.plan.ops, "end": sc.plan.end})}
+    if shimmed:
+        argv, exe = [*SHIM, *args], None
+        env |= {"VIVI_REAL_BIN": real, "VIVI_TRACE_FILE": str(tmp / "trace"),
+                "VIVI_NAME": "cli"}
+    else:
+        argv, exe = [b"cli", *args], installed
+    stdin = Tty() if sc.plan.stdin == "tty" else offer(sc.plan, tmp)
+    out = sink(sc.stdout, tmp / "out", sc.keep)
+    shared = sc.stderr == "stdout" or sc.stdout == sc.stderr == "tty"
+    err = out if shared else sink(sc.stderr, tmp / "err", None)
+    try:
+        p = subprocess.Popen(argv, executable=exe, stdin=stdin.fd,
+                             stdout=out.fd,
+                             stderr=subprocess.STDOUT if shared else err.fd,
+                             env=env, pass_fds=(EXTRA_FD,),
+                             preexec_fn=caller(sc))
+        for x in dict.fromkeys((out, err)):
+            x.start()
+        stdin.start()
+        try:
+            status = p.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            raise
+        seen = {"status": status, "stdin.rest": stdin.rest(),
+                "out.1": out.got()}
+        if not shared:
+            seen["out.2"] = err.got()
+    finally:
+        stdin.close()
+        for x in dict.fromkeys((out, err)):
+            x.close()
+    if sc.cli == "grep" and seen["out.1"] is not None:
+        masks = dict(x.split() for x in seen.pop("out.1").decode()
+                     .splitlines() if x)
+        seen |= {f"cli.{k[:-1].lower()}": int(v, 16)
+                 for k, v in masks.items()}
+    if seen_log.exists():
+        view = json.loads(seen_log.read_text())
+        seen |= {f"cli.{k}": v for k, v in view.items()
+                 if k not in ("kinds", "ttys")}
+        for fd in (0, 1, 2):
+            seen[f"cli.kind.{fd}"] = view["kinds"][fd]
+            seen[f"cli.tty.{fd}"] = view["ttys"][fd]
+        seen["cli.read"] = read_log.read_bytes()
+        seen_log.unlink()
+        read_log.unlink()
+    return seen
+
+
+def bits(*sigs: int) -> int:
+    return sum(1 << (s - 1) for s in set(sigs))
+
+
+@dataclass(frozen=True)
+class Deviation:
+    """A difference the shim's docstring lists (`item`: its words before
+    the first colon): in the observables named by these prefixes, where
+    `allows(scenario, direct, shimmed)`."""
+
+    item: str
+    observables: tuple[str, ...]
+    allows: Callable[[Scenario, Any, Any], bool]
+
+
+def lost_ignores(sc: Scenario, direct: int, shimmed: int) -> bool:
+    """Signal masks that differ only in SIGPIPE, SIGXFSZ, the caller's
+    ignoring them lost."""
+    lost = bits(*({signal.SIGPIPE, signal.SIGXFSZ} & sc.ignored))
+    return (direct ^ shimmed) & ~lost == 0
+
+
+def write_error(sc: Scenario, direct: Any, shimmed: Any) -> bool:
+    """A write error past the shim's pipe: /dev/full's; a socket's, its
+    reader gone, bytes unread (ECONNRESET)."""
+    return "full" in (sc.stdout, sc.stderr) \
+        or sc.stdout == "socket" and sc.keep is not None
+
+
+DEVIATIONS = [
+    Deviation("stdout and stderr", ("cli.kind.1", "cli.kind.2"),
+              lambda sc, d, s: s == "p"),
+    Deviation("stdout and stderr", ("cli.tty.1", "cli.tty.2"),
+              lambda sc, d, s: s is False),
+    Deviation("stdout and stderr",
+              ("status", "out.", "stdin.rest", "cli.read"), write_error),
+    Deviation("stdin, a pipe or socket", ("cli.kind.0",),
+              lambda sc, d, s: sc.plan.stdin == "socket" and s == "p"),
+    Deviation("SIGPIPE and SIGXFSZ", ("cli.sigign",), lost_ignores),
+    Deviation("SIGPIPE and SIGXFSZ", ("status", "out.2"),
+              lambda sc, d, s: sc.cli == "yes"
+              and signal.SIGPIPE in sc.ignored - sc.blocked),
+    Deviation("a script", ("cli.argv",), lambda sc, d, s: d[1:] == s[1:]),
+    Deviation("a script", ("out.",), lambda sc, d, s: sc.cli == "script"
+              and s.replace(b"/real/cli", b"/bin/cli") == d),
+]
+TRIGGERED: set[int] = set()  # DEVIATIONS' indices, once seen
+
+
+@settings(max_examples=200, deadline=None, database=None, print_blob=True,
+          suppress_health_check=[HealthCheck.too_slow])
+@given(scenarios())
+def differential(sc: Scenario):
+    """A CLI run through the shim as its caller would run it direct: no
+    difference the caller or the CLI can see but DEVIATIONS'."""
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        for where in ("bin", "real"):
+            (tmp / where).mkdir()
+            (tmp / where / "cli").write_text(CLI)
+            (tmp / where / "cli").chmod(0o755)
+        direct = observe(sc, tmp, shimmed=False)
+        shimmed = observe(sc, tmp, shimmed=True)
+    unexplained = []
+    for k in sorted(direct.keys() | shimmed.keys()):
+        a, b = direct.get(k), shimmed.get(k)
+        if a == b:
+            continue
+        why = [i for i, e in enumerate(DEVIATIONS)
+               if k.startswith(e.observables) and e.allows(sc, a, b)]
+        TRIGGERED.update(why)
+        if not why:
+            unexplained.append(f"{k}: {show(a)} direct, {show(b)} shimmed")
+    assert not unexplained, "\n".join(unexplained)
+
+
+def documented() -> list[str]:
+    """The shim docstring's deviations, each by its words before the first
+    colon: the list after "but for:"."""
+    doc = Path("/opt/rig/lib/shim.py").read_text()
+    items = doc.split("but for:\n", 1)[1].split("\n\n", 1)[0]
+    return [x.split(":", 1)[0].strip()
+            for x in ("\n" + items).split("\n- ")[1:]]
+
+
+def deviations_documented():
+    """Each allowed deviation is one the shim's docstring lists."""
+    stray = {e.item for e in DEVIATIONS} - set(documented())
+    assert not stray, f"not in the shim's docstring: {stray}"
+
+
 def show(x) -> str:
     r = repr(x)
     return r if len(r) <= 300 else r[:300] + "..."
@@ -526,6 +865,14 @@ def check(test):
 
 
 if __name__ == "__main__":
-    for test in (invocation, signals, forwarded, not_run, keep_limit):
+    extra = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(extra, EXTRA_FD, inheritable=False)
+    os.close(extra)
+    for test in (invocation, signals, forwarded, not_run, keep_limit,
+                 deviations_documented, differential):
         check(test)
+    for i, e in enumerate(DEVIATIONS):
+        if i not in TRIGGERED:
+            print(f"info shim: deviation never seen: {e.item}: "
+                  f"{', '.join(e.observables)}")
     sys.exit(1 if fails else 0)

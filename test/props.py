@@ -7,7 +7,7 @@ request lines and host rules; the scripts' merge over turns, intervals, sign
 test and tables. In
 the rig's base image: the shim — test/shim-props.py. Needs docker, the base
 image, and uv: it installs the locked Hypothesis for the image's Python —
-from PyPI on a cold cache. About 30 seconds.
+from PyPI on a cold cache. About 90 seconds.
 
 Usage: props.py
 """

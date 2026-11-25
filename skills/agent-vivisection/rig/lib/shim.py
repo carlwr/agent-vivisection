@@ -19,8 +19,9 @@ The CLI runs as its caller would run it — fds, env, argv[0], exit status,
 death by a signal, signals it ignores — but for:
 - stdout and stderr: pipes, streamed through (Output) — one for both
   where the caller's reach one file (Outputs), its order kept; a write error
-  past the pipe (ENOSPC: a full disk, /dev/full) is not the CLI's — its
-  writes succeed, and once the shim's fail, its next ones get SIGPIPE
+  past the pipe (ENOSPC: a full disk, /dev/full; ECONNRESET: a socket's
+  reader gone, bytes unread) is not the CLI's — its writes succeed, and
+  once the shim's fail, its next ones get SIGPIPE
 - stdin, a pipe or socket: a pipe, fed as the CLI reads (PipeStdin); read
   by another process at the same time, both may get the same bytes, and
   miss others
