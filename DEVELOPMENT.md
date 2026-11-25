@@ -28,7 +28,7 @@ uv run test/props.py       # properties (Hypothesis); docker: the rig's image
 ```
 
 - the self-tests: after changing the rig; what each covers and needs: its header
-  - never a provider's API — no model, no credentials: deterministic, quick, free
+  - never a provider's API — no model, no credentials: reproducible, quick, free
 - a new runner: its dir under `skills/agent-vivisection/rig/runners/`, its CLI's install in `skills/agent-vivisection/rig/image/Dockerfile`, fixtures for `test/adapters.py` (its header)
 - live — after rig changes (self-tests first), or to exercise the skill; spends API credit: agents ask first
   - cheapest models; short items that still need the tool — not answerable from memory

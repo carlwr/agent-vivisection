@@ -2,7 +2,8 @@
 """MCP trace proxy: between an MCP client and a stdio MCP server, forwards
 newline-delimited JSON-RPC both ways and appends every message to a JSONL
 trace. Past the budget, a `tools/call` is answered with a tool error instead.
-Exits with the server: its client sees the server's exit, a crash too.
+Exits with the server — its status; killed by signal N: 128+N — so its
+client sees the server's exit, a crash too.
 
 Usage: mcp-proxy.py --name NAME --trace FILE [--cap N] -- SERVER [ARGS...]
 
@@ -11,11 +12,12 @@ FILE.NAME.stderr.
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, NoReturn
 
 import tracelog
 from tracelog import C2S, S2C, Direction
@@ -36,7 +38,13 @@ def refusal(request, cap):
                        "isError": True}}
 
 
-def main():
+def end_as(status: int) -> NoReturn:
+    """Exit with the server's status, at once: the requests thread may hold
+    stdin's lock, which interpreter shutdown would trip over."""
+    os._exit(status if status >= 0 else 128 - status)
+
+
+def main() -> NoReturn:
     p = argparse.ArgumentParser()
     p.add_argument("--name", required=True)
     p.add_argument("--trace", required=True)
@@ -96,7 +104,8 @@ def main():
             to_client(line)
     except BrokenPipeError:  # the client is gone
         server.terminate()
-    return server.wait()
+    end_as(server.wait())
+
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

@@ -182,7 +182,7 @@ class TurnStats:
     # requests the egress filter refused, {host:port: count}; None: an open
     # network
     egress_denied: dict[str, int] | None = None
-    # the stop signal that cut `rig turn` short — SIGTERM, SIGINT, SIGHUP:
+    # the stop signal (runner.STOP_SIGNALS) that cut `rig turn` short:
     # the adapter was asked to stop, and wrote what it had; None: none did
     interrupted: int | None = None
 

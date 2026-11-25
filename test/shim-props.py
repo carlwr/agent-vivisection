@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Property tests of the shim (Hypothesis), in the rig's base image — the
 shim is Linux's: test/props.py copies this in, with the rig's lib and
-Hypothesis, and runs it.
+Hypothesis, and runs it; $SHIM: the shim's command, as the rig runs it.
 
 A CLI run through the shim, as its caller sees it: the stdin it read and
 the rest left for the next reader — a pipe, socket, file, /dev/null, closed
-— fed at any pace; its output, argv, exit status or death by a signal. And
-the run's record, of all that.
+— fed at any pace; its output, argv, exit status or death by a signal;
+signals sent to the shim, at any point; a CLI that can't start. And the
+run's record, of all that, cut at the keep limit.
 """
 import json
 import os
@@ -18,6 +19,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections.abc import Container
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,18 +27,25 @@ sys.path[:0] = ["/opt/props/site", "/opt/rig/lib"]  # props.py's copies
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+import shim
 import tracelog
 
-SHIM = ["/opt/rig/bin/python3", "-E", "-s", "/opt/rig/lib/shim.py"]
+SHIM = json.loads(os.environ["SHIM"])
 # the CLI: runs the plan in $PLAN — reads (each up to N bytes, or EOF),
-# writes, sleeps, then an exit or a signal; logs what it read, and its argv
+# writes, sleeps, then an exit or a signal; logs what it read, its argv,
+# whether its fd 0 is open
 CLI = r"""#!/usr/bin/python3
 import json, os, signal, sys, time
 for sig in (signal.SIGINT, signal.SIGPIPE, signal.SIGXFSZ):
     signal.signal(sig, signal.SIG_DFL)  # Python's own: a C CLI's defaults
+try:
+    fd0 = bool(os.fstat(0))
+except OSError:
+    fd0 = False
 plan = json.loads(os.environ["PLAN"])
-with open(os.environ["ARGV_LOG"], "wb") as f:
-    f.write(json.dumps([os.fsencode(a).hex() for a in sys.argv]).encode())
+with open(os.environ["SEEN_LOG"], "w") as f:
+    json.dump({"argv": [os.fsencode(a).hex() for a in sys.argv],
+               "fd0": fd0}, f)
 log = open(os.environ["READ_LOG"], "wb", buffering=0)
 for op, arg in plan["ops"]:
     if op == "read":
@@ -229,11 +238,11 @@ def invocation(plan: Plan):
         cli = tmp / "cli"
         cli.write_text(CLI)
         cli.chmod(0o755)
-        trace, read_log, argv_log = tmp / "trace", tmp / "read", tmp / "argv"
+        trace, read_log, seen_log = tmp / "trace", tmp / "read", tmp / "seen"
         env = {**os.environ, "VIVI_REAL_BIN": str(cli),
                "VIVI_TRACE_FILE": str(trace), "VIVI_NAME": "cli",
                "PLAN": json.dumps({"ops": plan.ops, "end": plan.end}),
-               "READ_LOG": str(read_log), "ARGV_LOG": str(argv_log)}
+               "READ_LOG": str(read_log), "SEEN_LOG": str(seen_log)}
         stdin = offer(plan, tmp)
         try:
             stdin.start()
@@ -244,7 +253,8 @@ def invocation(plan: Plan):
         finally:
             stdin.close()
         got = read_log.read_bytes()
-        argv = [bytes.fromhex(a) for a in json.loads(argv_log.read_text())]
+        seen = json.loads(seen_log.read_text())
+        argv = [bytes.fromhex(a) for a in seen["argv"]]
         records = tracelog.invocations(trace, strict=True)
 
     out = b"".join(bytes.fromhex(a) for op, a in plan.ops if op == "out")
@@ -255,6 +265,7 @@ def invocation(plan: Plan):
     assert (p.stdout, p.stderr) == (out, err), \
         f"output: {show(p.stdout)}, {show(p.stderr)}"
     assert argv[1:] == plan.args, f"argv: {show(argv)}"
+    assert seen["fd0"] == (plan.stdin != "closed"), f"fd 0: {seen}"
     assert p.returncode == (arg if end == "exit" else -arg), \
         f"status: {p.returncode}"
     assert len(records) == 1, f"records: {show(records)}"
@@ -266,6 +277,132 @@ def invocation(plan: Plan):
                                   for a in plan.args)], f"record: {show(r)}"
     assert r["exit"] == (arg if end == "exit" else 128 + arg), \
         f"record: {show(r)}"
+
+
+# a CLI that catches these, and lives a while: those it got, logged
+SIGNALED = [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGUSR1,
+            signal.SIGUSR2, signal.SIGALRM, signal.SIGTERM]
+CATCHER = r"""#!/usr/bin/python3
+import os, signal, time
+got = set()
+for sig in map(int, os.environ["CATCH"].split()):
+    signal.signal(sig, lambda s, _: got.add(s))
+time.sleep(0.25)
+with open(os.environ["GOT"], "w") as f:
+    f.write(" ".join(map(str, sorted(got))))
+"""
+
+
+@settings(max_examples=40, deadline=None, database=None, print_blob=True,
+          suppress_health_check=[HealthCheck.too_slow])
+@given(st.lists(st.tuples(st.sampled_from([0, 0.002, 0.005, 0.01, 0.02,
+                                           0.04, 0.08]),
+                          st.sampled_from(SIGNALED)), min_size=1, max_size=3))
+def signals(sends: list[tuple[float, signal.Signals]]):
+    """Signals sent to the shim, at any point: before it can forward them,
+    they end it, the CLI never run; after, each kind reaches the CLI. No CLI
+    left running; the shim ends as the CLI did, or by a signal it got."""
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        cli, trace, got = tmp / "catcher", tmp / "trace", tmp / "got"
+        cli.write_text(CATCHER)
+        cli.chmod(0o755)
+        env = {**os.environ, "VIVI_REAL_BIN": str(cli),
+               "VIVI_TRACE_FILE": str(trace), "VIVI_NAME": "cli",
+               "CATCH": " ".join(str(int(s)) for s in SIGNALED),
+               "GOT": str(got)}
+        p = subprocess.Popen(SHIM, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE)
+        t0 = time.monotonic()
+        for delay, sig in sorted(sends):
+            time.sleep(max(t0 + delay - time.monotonic(), 0))
+            p.send_signal(sig)  # none once the shim is reaped
+        _, err = p.communicate(timeout=30)
+        left = running(str(cli))
+        for pid in left:
+            os.kill(pid, signal.SIGKILL)
+        records = tracelog.invocations(trace, strict=True)
+        caught = ({int(x) for x in got.read_text().split()} if got.exists()
+                  else None)
+    sent = {sig for _, sig in sends}
+    assert not left, "the CLI left running"
+    if not records:  # ended before the CLI ran
+        assert caught is None and (-p.returncode in sent or startup_cut(
+            p.returncode, err, sent)), f"status: {p.returncode}, {show(err)}"
+        return
+    [r] = records
+    assert b"shim" not in err, f"stderr: {show(err)}"
+    status = r["exit"] if r["exit"] < 128 else 128 - r["exit"]
+    assert p.returncode == status, f"status: {p.returncode}, {show(r)}"
+    if caught is None:  # killed by one before it could catch it
+        assert -status in sent, f"status: {status}"
+    else:
+        assert caught == sent and status == 0, f"caught: {caught}"
+
+
+def startup_cut(status: int, err: bytes, sent: Container[int]) -> bool:
+    """A SIGINT cut Python's own startup short: the shim's docstring."""
+    return status == 1 and signal.SIGINT in sent \
+        and b"KeyboardInterrupt" in err
+
+
+def running(path: str) -> list[int]:
+    """The processes whose command line names path."""
+    pids = []
+    for d in Path("/proc").iterdir():
+        try:
+            if d.name.isdigit() \
+                    and path.encode() in (d / "cmdline").read_bytes():
+                pids.append(int(d.name))
+        except OSError:  # gone meanwhile
+            pass
+    return pids
+
+
+def not_run():
+    """A CLI that can't start: its shell's status and message — 127: not
+    found; 126: not executable — and a record of that."""
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        (tmp / "plain").write_text("text\n")
+        (tmp / "script").write_text("echo no shebang\n")
+        (tmp / "script").chmod(0o755)
+        cases = {"missing": (127, "No such file or directory"),
+                 "plain": (126, "Permission denied"),
+                 "script": (126, "Exec format error")}
+        for name, (status, why) in cases.items():
+            trace = tmp / f"{name}.trace"
+            env = {**os.environ, "VIVI_REAL_BIN": str(tmp / name),
+                   "VIVI_TRACE_FILE": str(trace), "VIVI_NAME": "cli"}
+            p = subprocess.run(SHIM, env=env, capture_output=True,
+                               stdin=subprocess.DEVNULL)
+            [r] = tracelog.invocations(trace, strict=True)
+            msg = f"cli: {why}\n"
+            assert (p.returncode, p.stderr, r["exit"], r["stderr"]) == (
+                status, msg.encode(), status, msg), f"{name}: {show(r)}"
+
+
+@settings(max_examples=200, database=None)
+@given(st.lists(st.binary(max_size=8), max_size=6), st.integers(0, 24))
+def keep_limit(chunks: list[bytes], keep: int):
+    """A record keeps a stream's first KEEP bytes; past them, the stream is
+    listed `truncated`."""
+    kept, shim.KEEP = shim.KEEP, keep
+    try:
+        stdin = shim.Kept()
+        for chunk in chunks:
+            stdin.add(chunk)
+        ran = shim.Ran(0, stdin, shim.Kept(), shim.Kept())
+        caller: tracelog.Caller = {"argv": ["cli"], "cwd": "/", "pid": 1,
+                                   "ppid": 0, "parent_cmd": ""}
+        r = shim.invocation(caller, 0.0, ran)
+    finally:
+        shim.KEEP = kept
+    whole = b"".join(chunks)
+    assert r["stdin"] == whole[:keep].decode("utf-8", "replace"), show(r)
+    assert r.get("truncated", []) == (["stdin"] if len(whole) > keep
+                                      else []), show(r)
 
 
 def show(x) -> str:
@@ -294,5 +431,6 @@ def check(test):
 
 
 if __name__ == "__main__":
-    check(invocation)
+    for test in (invocation, signals, not_run, keep_limit):
+        check(test)
     sys.exit(1 if fails else 0)

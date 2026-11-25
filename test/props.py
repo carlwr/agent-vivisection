@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Property tests (Hypothesis), offline. On the host: trace records' JSONL
-round trip, mcp-proxy passing lines through both ways, credential redaction.
-In the rig's base image: the shim — test/shim-props.py. Needs docker, the
-base image, and uv: it installs the locked Hypothesis for the image's
-Python. About 15 seconds.
+"""Property tests (Hypothesis): no model, no API. On the host: trace
+records' JSONL round trip, mcp-proxy passing lines through both ways and
+ending as its server does, credential redaction, the shim's keep limit. In
+the rig's base image: the shim — test/shim-props.py. Needs docker, the base
+image, and uv: it installs the locked Hypothesis for the image's Python —
+from PyPI on a cold cache. About 20 seconds.
 
 Usage: props.py
 """
+import importlib.util
 import json
 import platform
+import random
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,9 +31,10 @@ if sys.version_info < (3, 11):
              f"not {sys.version.split()[0]}")
 sys.path[:0] = [str(LIB), str(RIG)]  # the modules below
 import tracelog
-from rig import BASE, REDACTED, scrub
+from rig import AUT_LIMITS, BASE, CONTAINER_PREFIX, REDACTED, SHIM, scrub
 
 PY = [sys.executable, "-E", "-s"]  # as the rig runs its lib
+PROXY = LIB / "mcp-proxy.py"
 fails = []
 
 # any text: lone surrogates too — an MCP message's JSON may escape them
@@ -69,12 +74,17 @@ def trace_round_trip(records: list[tracelog.Message]):
         assert tracelog.messages(trace, strict=True) == paired(records)
 
 
-def mcp_parse(line: bytes) -> Any:
-    """mcp-proxy's record of a line: JSON, else text."""
-    try:
-        return json.loads(line)
-    except ValueError:
-        return line.decode("utf-8", "replace").rstrip("\n")
+def script(path: Path) -> Any:
+    """A script, imported — its name may not be a module's."""
+    spec = importlib.util.spec_from_file_location(
+        path.stem.replace("-", "_"), path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+mcp_parse = script(PROXY).parse  # a line's `msg`, as the proxy records it
 
 
 # a line: JSON, ASCII-escaped or not — or any bytes
@@ -96,7 +106,7 @@ def mcp_passthrough(sent: list[bytes], last_newline: bool):
     kept = [line for line in read if line.strip()]
     with tempfile.TemporaryDirectory() as d:
         trace = Path(d) / "mcp.jsonl"
-        p = subprocess.run([*PY, LIB / "mcp-proxy.py", "--name", "echo",
+        p = subprocess.run([*PY, PROXY, "--name", "echo",
                             "--trace", trace, "--", "cat"],
                            input=data, capture_output=True, timeout=20)
         assert p.returncode == 0, p.stderr
@@ -105,6 +115,34 @@ def mcp_passthrough(sent: list[bytes], last_newline: bool):
     for direction in (tracelog.C2S, tracelog.S2C):
         msgs = [r["msg"] for r in records if r["dir"] == direction]
         assert msgs == paired([mcp_parse(line) for line in kept]), direction
+
+
+@settings(max_examples=30, deadline=None)
+@given(st.integers(0, 3), st.integers(0, 255)
+       | st.sampled_from([-signal.SIGTERM, -signal.SIGKILL, -signal.SIGSEGV]))
+def mcp_server_end(replies: int, status: int):
+    """mcp-proxy, its server ending while its client still sends: it ends
+    at once, with the server's status — 128+N for signal N — saying
+    nothing of its own."""
+    end = f"exit {status}" if status >= 0 else f"kill -{-status} $$"
+    line = b'{"jsonrpc": "2.0", "id": 1, "method": "ping"}\n'
+    with tempfile.TemporaryDirectory() as d:
+        p = subprocess.Popen(
+            [*PY, PROXY, "--name", "s", "--trace", Path(d) / "mcp.jsonl",
+             "--", "sh", "-c", f"head -n {replies}; {end}"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE)
+        assert p.stdin and p.stdout and p.stderr  # PIPEs
+        try:
+            p.stdin.write(line * replies)
+            p.stdin.flush()
+            rc = p.wait(timeout=20)  # the client's stdin still open
+            out, err = p.stdout.read(), p.stderr.read()
+        finally:
+            p.kill()
+            p.stdin.close()
+    assert rc == (status if status >= 0 else 128 - status), rc
+    assert (out, err) == (line * replies, b""), (out, err)
 
 
 # few distinct bytes: secrets overlap, nest and repeat
@@ -154,11 +192,12 @@ def shim_props() -> bool:
                         version, "-r", reqs], check=True)
         (stage / "shim-props.py").write_bytes(
             (T / "shim-props.py").read_bytes())
-        container = subprocess.run(
-            ["docker", "create", "--init", "--ulimit", "core=0",
-             "--network", "none", BASE, "/opt/rig/bin/python3", "-E", "-s",
-             "/opt/props/shim-props.py"],
-            capture_output=True, text=True, check=True).stdout.strip()
+        container = f"{CONTAINER_PREFIX}props-{random.randrange(1 << 15)}"
+        subprocess.run(
+            ["docker", "create", "--init", *AUT_LIMITS, "--network", "none",
+             "-e", f"SHIM={json.dumps(SHIM)}", "--name", container, BASE,
+             "/opt/rig/bin/python3", "-E", "-s", "/opt/props/shim-props.py"],
+            capture_output=True, check=True)
         try:
             for src, dst in ((stage, "/opt/props"), (LIB, "/opt/rig/lib")):
                 subprocess.run(["docker", "cp", "-q", f"{src}/.",
@@ -184,7 +223,8 @@ def check(test):
 
 if __name__ == "__main__":
     print(f"host: Python {platform.python_version()}", flush=True)
-    for test in (trace_round_trip, mcp_passthrough, redaction, shim_props):
+    for test in (trace_round_trip, mcp_passthrough, mcp_server_end,
+                 redaction, shim_props):
         check(test)
     print(f"{len(fails)} failed" if fails else "all passed")
     sys.exit(1 if fails else 0)

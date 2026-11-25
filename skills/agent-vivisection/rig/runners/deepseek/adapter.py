@@ -9,7 +9,6 @@ import argparse
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import time
@@ -24,9 +23,7 @@ API = "https://api.deepseek.com/v1/chat/completions"
 KEY = "DEEPSEEK_API_KEY"
 CLIP = 16000  # tool-result bytes returned to the model
 EXIT: dict[str | None, int] = {"answer": 0, "wrap_up": 0, "round_cap": 0,
-        "deadline": runner.TIMED_OUT,
-        # a stop signal — the rig's request is SIGTERM
-        "interrupted": 128 + signal.SIGTERM}  # else 1
+        "deadline": runner.TIMED_OUT}  # interrupted: 128 + its signal; else 1
 WRAP_UP = ("Tool-call limit reached: no more tools. Give your final answer "
            "now, from what you have.")
 
@@ -65,17 +62,24 @@ def options(extra):
 def bash(command):
     if not command.strip():
         return "ERROR: empty command"
-    try:
-        r = subprocess.run(command, shell=True,
-                           executable=os.environ.get("SHELL", "/bin/sh"),
-                           capture_output=True, text=True, errors="replace",
-                           timeout=60, cwd=runner.WORK,
-                           stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return "ERROR: command timed out"
-    status = f"[exit={r.returncode}]\n" if r.returncode else ""
-    stderr = f"\n[stderr]\n{r.stderr}" if r.stderr else ""
-    return status + r.stdout + stderr
+    # a session of its own: cut short, all its processes are stopped
+    with subprocess.Popen(command, shell=True,
+                          executable=os.environ.get("SHELL", "/bin/sh"),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, errors="replace", cwd=runner.WORK,
+                          stdin=subprocess.DEVNULL,
+                          start_new_session=True) as p:
+        try:
+            out, err = p.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            runner.stop_group(p)
+            return "ERROR: command timed out"
+        except runner.Interrupted:
+            runner.stop_group(p)
+            raise
+    status = f"[exit={p.returncode}]\n" if p.returncode else ""
+    stderr = f"\n[stderr]\n{err}" if err else ""
+    return status + out + stderr
 
 
 def function_name(server, tool):
@@ -228,7 +232,7 @@ def arguments(call):
 def converse(model, messages, tools, post, opts, deadline, report):
     """Model calls, each extending `messages`, until an answer, the round
     cap, the deadline or a stop signal: the transcript, the final answer,
-    the usage."""
+    the usage, the stop signal if one came."""
     log = []
     usage = Usage(input_tokens=0, output_tokens=0, cache_read_tokens=0,
                   reasoning_tokens=0)
@@ -263,15 +267,16 @@ def converse(model, messages, tools, post, opts, deadline, report):
                 return "", "deadline"
         return "", "round_cap"
 
+    sig = None
     try:
         with runner.interruptible():
             final, usage.stop = rounds()
-    except runner.Interrupted:
-        final, usage.stop = "", "interrupted"
+    except runner.Interrupted as e:
+        final, usage.stop, sig = "", "interrupted", e.sig
     if usage.stop == "round_cap" and opts.wrap_up and tools.functions:
         final = wrap_up(body, messages, post, log, usage, report)
     usage.model_calls = len(log)
-    return log, final, usage
+    return log, final, usage, sig
 
 
 def wrap_up(body, messages, post, log, usage, report):
@@ -316,18 +321,19 @@ def main():
     post = poster(key, opts, deadline)
     tools = Tools(turn)
     try:
-        log, final, usage = converse(turn.model, messages, tools, post, opts,
-                                     deadline, reporter(turn.out.stderr))
+        log, final, usage, sig = converse(turn.model, messages, tools, post,
+                                          opts, deadline,
+                                          reporter(turn.out.stderr))
     finally:
         tools.close()
     # an interrupted turn leaves the conversation as it was: its last
     # message may be tool calls without their results
-    if usage.stop != "interrupted":
+    if sig is None:
         saved.write_text(json.dumps(messages))
     transcript = turn.out.path / "transcript.json"
     transcript.write_text(json.dumps(log, indent=2, ensure_ascii=False))
     runner.finish(turn, final, usage)
-    return EXIT.get(usage.stop, 1)
+    return 128 + sig if sig else EXIT.get(usage.stop, 1)
 
 
 if __name__ == "__main__":

@@ -144,15 +144,23 @@ class Interrupted(BaseException):
 
 @contextmanager
 def interruptible() -> Iterator[None]:
-    """Within: a stop signal raises Interrupted."""
+    """Within: the first stop signal raises Interrupted. From then on, and
+    after the block however it ends, stop signals are ignored: what follows
+    — stopping what ran, recording it — runs undisturbed."""
     def handler(sig, _frame):
+        ignore_stop_signals()
         raise Interrupted(sig)
-    old = {sig: signal.signal(sig, handler) for sig in STOP_SIGNALS}
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, handler)
     try:
         yield
     finally:
-        for sig, h in old.items():
-            signal.signal(sig, h)
+        ignore_stop_signals()
+
+
+def ignore_stop_signals() -> None:
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, signal.SIG_IGN)
 
 
 def run(cmd: list[str], turn: Turn) -> int:

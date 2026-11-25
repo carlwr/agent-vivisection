@@ -29,7 +29,7 @@ if sys.version_info < (3, 11):
              f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
 import tracelog
-from runner import STOP_SIGNALS, TIMED_OUT, WORK, Interrupted, interruptible
+from runner import TIMED_OUT, WORK, Interrupted, interruptible
 from session import IMAGE as IMAGE_SOURCE
 from session import Session, SessionDir, Tool, TurnDir, TurnStats
 
@@ -79,11 +79,15 @@ MCP_CALL = f"""\
 exec {" ".join(PY)} {LIB / "mcp-call.py"} "$@"
 """
 
+# The shim, imported — its compiled cache used (compile_lib); -P: nothing
+# from the AUT's cwd on sys.path
+SHIM = [*PY, "-P", "-c", f'import sys; sys.path.insert(0, "{LIB}"); '
+        "import shim; sys.exit(shim.main())"]
 WRAPPER = """\
 #!/bin/sh
 export VIVI_NAME={name} VIVI_REAL_BIN={real}
 . {turn_env}
-exec {py} {shim} "$@"
+exec {shim} "$@"
 """
 
 # The egress filter, as the AUT's container reaches it: proxy env for the
@@ -396,7 +400,14 @@ def container_name(sdir):
 
 def wrapper(name, real):
     return WRAPPER.format(name=name, real=real, turn_env=TURN_ENV,
-                          py=" ".join(PY), shim=LIB / "shim.py")
+                          shim=shlex.join(SHIM))
+
+
+def compile_lib(container):
+    """The lib's compiled cache, by root: the AUT can't write it, so the
+    shim would compile on every call — milliseconds each."""
+    docker("exec", "-u", "root", container, *PY, "-m", "compileall", "-q",
+           LIB)
 
 
 def lib_files():
@@ -493,7 +504,6 @@ def stage(session, out, args):
     env = (f"export VIVI_TRACE_FILE={out.trace} "
            f"VIVI_MAX_INVOCATIONS={cap}\n")
     mcp = {} if args.no_tools else mcp_map(session, out, cap)
-    docker("exec", session.container, "mkdir", "-p", out.path)
     put(session.container, {
         TURN_ENV: (env.encode(), 0o644),
         MCP_MAP: (json.dumps(mcp).encode(), 0o644),
@@ -524,10 +534,6 @@ def run_adapter(session, out, names, args):
             p = subprocess.run(list(map(str, cmd)), stdin=subprocess.DEVNULL)
         return p.returncode, None
     except Interrupted as e:
-        # the rest of the turn's recording, undisturbed: it is what an
-        # interrupted caller still wants
-        for sig in STOP_SIGNALS:
-            signal.signal(sig, signal.SIG_IGN)
         stop_adapter(session)
         return 128 + e.sig, e.sig
 
@@ -538,7 +544,8 @@ def stop_adapter(session):
 
 def unrecorded(session, out):
     """Whether turn `out` ran before, nothing recorded: `rig turn` killed
-    mid-turn past handling it (SIGKILL)."""
+    mid-turn past handling it (SIGKILL). Its dir: the adapter's, made as it
+    starts (runner.receive)."""
     return docker("exec", session.container, "test", "-e", out.path,
                   check=False) is not None
 
@@ -717,6 +724,7 @@ def start(args):
         resolve_image_tools(session.container, tools)
         put(session.container,
             session_files(adapter, system_prompt, tools))
+        compile_lib(session.container)
         if files:
             seed(session.container, files)
         lost = shadowed(session.container, tools)

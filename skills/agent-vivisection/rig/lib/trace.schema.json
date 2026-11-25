@@ -25,7 +25,7 @@
       "type": "array",
       "items": { "type": "string" },
       "minItems": 1,
-      "description": "Full argv; argv[0] is the CLI's name, not the real binary's path — as the CLI sees it too. Invalid UTF-8 replaced."
+      "description": "Full argv; argv[0] is the CLI's name, not the real binary's path. Invalid UTF-8 replaced."
     },
     "cwd": {
       "type": "string",
@@ -45,7 +45,7 @@
     },
     "stdin": {
       "type": "string",
-      "description": "What the CLI read of its stdin — a pipe, socket or file — invalid UTF-8 replaced; what it left unread stays for the next reader. Empty for a stdin passed through as is: a TTY, /dev/null, closed."
+      "description": "What the CLI read of its stdin, a pipe or socket; of a file, from its offset at the CLI's start to the one at its exit — all of it for a CLI that seeks to the end (`tail`). Invalid UTF-8 replaced. Empty for a TTY, /dev/null, a closed stdin."
     },
     "stdout": {
       "type": "string",
@@ -57,7 +57,7 @@
     },
     "exit": {
       "type": "integer",
-      "description": "Exit status of the real binary; 128+N when killed by signal N (the shim then dies by N too); 127 when refused or not found; 126 when found but not executable."
+      "description": "Exit status of the real binary; 128+N when killed by signal N; 127 when refused or not found; 126 when found but not executable."
     },
     "refused": {
       "const": true,

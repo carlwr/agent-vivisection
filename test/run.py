@@ -326,7 +326,8 @@ def shim_fidelity(tmp, base, turn):
             ("partial", "{ head -c 3; echo '|'; cat; } < in.txt"),
             ("sigpipe", "timeout 10 bash -c 'yes | head -n 1; "
                         "echo ${PIPESTATUS[@]}'"),
-            ("signal", "sleep 30 & p=$!; sleep 0.5; kill $p; wait $p; "
+            ("signal", "sleep 30 & p=$!; until ps -eo args | grep -qx "
+                       "'sleep 30'; do sleep 0.05; done; kill $p; wait $p; "
                        "echo $?; ps -eo args | grep -cx 'sleep 30'"),
             ("argv0", "stat --bogus-0451 2>&1 | head -n 1"),
             ("env", "env | grep -c ^VIVI_"),
@@ -380,21 +381,24 @@ def interrupts(tmp, base, turn):
     prompt = tmp / "long.py"
     prompt.write_text('sh("sleep 60")')
 
+    def adapters():
+        ps = subprocess.run(["docker", "exec", container, "ps", "-eo",
+                             "args"], capture_output=True, text=True).stdout
+        return [x for x in ps.splitlines()
+                if "adapter.py" in x or "sleep 60" in x]
+
     def cut(sig):
         """A turn, signalled once underway: the rig's exit status."""
         p = subprocess.Popen(rig_argv("turn", s.path, "--prompt-file",
                                       prompt), env=rig_env(),
                              stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
-        time.sleep(3)
+        deadline = time.monotonic() + 30
+        while not any("sleep 60" in x for x in adapters()) \
+                and time.monotonic() < deadline:
+            time.sleep(0.2)
         p.send_signal(sig)
         return p.wait(timeout=60)
-
-    def adapters():
-        ps = subprocess.run(["docker", "exec", container, "ps", "-eo",
-                             "args"], capture_output=True, text=True).stdout
-        return [x for x in ps.splitlines()
-                if "adapter.py" in x or "sleep 60" in x]
 
     rc = cut(signal.SIGTERM)
     stats = read_json(s.turn(1).stats) or {}

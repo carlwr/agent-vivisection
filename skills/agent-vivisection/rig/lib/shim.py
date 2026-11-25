@@ -14,25 +14,38 @@ Env — VIVI_* reach neither the CLI nor its children:
                         invoked name)
 
 The CLI runs as its caller would run it — fds, env, argv[0], exit status,
-death by a signal — but for:
+death by a signal, signals it ignores — but for:
 - stdout and stderr: pipes, streamed through (Output); their writes,
   merged by the caller (2>&1), may reorder within a burst
-- stdin, a pipe or socket: a pipe, fed as the CLI reads (PipeStdin)
-- signals sent to the shim: forwarded (Child)
+- stdin, a pipe or socket: a pipe, fed as the CLI reads (PipeStdin); read
+  by another process at the same time, both may get the same bytes, and
+  miss others
+- signals sent to the shim: forwarded (Child); sent to its process group,
+  they reach the CLI twice — a CLI that counts them (a second Ctrl-C:
+  quit at once) counts two
+- SIGPIPE and SIGXFSZ: at their defaults, a caller's ignoring them lost
+  (Python's subprocess resets them)
 - children it leaves holding stdout or stderr: passed through after its
-  exit, unrecorded (handoff)
+  exit, unrecorded (handoff); reading its stdin: they get EOF
 - a script: the kernel hands its interpreter the real path, its $0
-- a signal during the shim's own startup: kills it before the CLI runs,
-  untraced
+- a signal during the shim's own startup, before it can forward one: kills
+  it before the CLI runs, untraced — a SIGINT during Python's own may end
+  it with exit 1, a KeyboardInterrupt reported on stderr
 
 Record: trace.schema.json, beside this file.
 """
+import signal
+
+# first: Python's own SIGINT handler, not the caller's — the default, so an
+# early SIGINT kills the shim as it would the CLI, no KeyboardInterrupt
+if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
 import errno
 import fcntl
 import os
 import resource
 import select
-import signal
 import socket
 import stat
 import subprocess
@@ -156,13 +169,18 @@ def hold(fds: Iterable[int]) -> None:
 
 
 def emit(fd: int, data: bytes) -> bool:
-    """Write all of data; False once fd takes no more (no reader)."""
-    try:
-        while data:
+    """Write all of data — to a non-blocking fd too, as it drains; False
+    once fd takes no more (no reader)."""
+    while data:
+        try:
             data = data[os.write(fd, data):]
-        return True
-    except OSError:
-        return False
+        except BlockingIOError:
+            drained = select.poll()
+            drained.register(fd, select.POLLOUT)
+            drained.poll()
+        except OSError:
+            return False
+    return True
 
 
 def read_exactly(read: Callable[[int], bytes], n: int) -> bytes:
@@ -239,9 +257,13 @@ class Stdin(Protocol):
         """The CLI's fd 0; None: the shim's own."""
         ...
 
-    @property
-    def fed(self) -> int:
-        """Bytes in the CLI's own pipe, unread."""
+    def sync(self) -> None:
+        """Take from fd 0 what the CLI has read so far."""
+        ...
+
+    def pending(self) -> bool:
+        """Whether the CLI's pipe holds bytes it has yet to read: its reads,
+        unseen by poll, are polled for."""
         ...
 
     def wants_data(self) -> bool:
@@ -259,7 +281,12 @@ class Inherited:
     """fd 0 as is — a TTY, /dev/null, closed: nothing to record."""
 
     child_fd = None
-    fed = 0
+
+    def sync(self) -> None:
+        pass
+
+    def pending(self) -> bool:
+        return False
 
     def wants_data(self) -> bool:
         return False
@@ -299,21 +326,22 @@ class PipeStdin:
         self.source = source
         self.child_fd, self.w = os.pipe()
         self.room = pipe_size(self.w)
-        self.fed = 0
+        self.fed = 0  # bytes in the CLI's pipe, unread
         self.eof = False
         self.kept = Kept()
 
-    def unread(self) -> int:
-        """Bytes fed the CLI it has not read; those it has, taken."""
+    def sync(self) -> None:
         if self.fed:
             left = fionread(self.child_fd)
             self.kept.add(self.source.take(self.fed - left))
             self.fed = left
-        return self.fed
+
+    def pending(self) -> bool:
+        return self.fed > 0
 
     def wants_data(self) -> bool:
         """fd 0's next chunk: once the CLI has read all of the last."""
-        return not self.eof and self.unread() == 0
+        return not self.eof and self.fed == 0
 
     def feed(self) -> None:
         """fd 0 is readable: its next chunk into the CLI's pipe."""
@@ -328,10 +356,14 @@ class PipeStdin:
             os.close(self.w)  # the CLI's EOF
 
     def close(self) -> Kept:
-        self.unread()
-        os.close(self.child_fd)
+        self.sync()
         if not self.eof:
             os.close(self.w)
+        # what the CLI left unread, dropped: a child it left reading its
+        # stdin gets EOF, not bytes the next reader gets too
+        while os.read(self.child_fd, CHUNK):
+            pass
+        os.close(self.child_fd)
         return self.kept
 
 
@@ -344,7 +376,8 @@ class Source(Protocol):
         ...
 
     def take(self, n: int) -> bytes:
-        """The next n bytes, consumed: the CLI has read them."""
+        """The next n bytes, consumed: the CLI has read them. Never waits:
+        fewer if another reader of fd 0 took some."""
         ...
 
 
@@ -361,7 +394,7 @@ class TeeSource:
         return self.tee(0, w, n)
 
     def take(self, n: int) -> bytes:
-        return read_exactly(lambda k: os.read(0, k), n)
+        return read_exactly(lambda k: os.read(0, min(k, fionread(0))), n)
 
 
 class SockSource:
@@ -376,7 +409,12 @@ class SockSource:
         return len(data)
 
     def take(self, n: int) -> bytes:
-        return read_exactly(self.sock.recv, n)
+        def recv(k: int) -> bytes:
+            try:
+                return self.sock.recv(k, socket.MSG_DONTWAIT)
+            except BlockingIOError:
+                return b""
+        return read_exactly(recv, n)
 
 
 class ReadSource:
@@ -487,8 +525,10 @@ def handoff(outputs: Iterable[Output]) -> None:
                 os.close(fd)
             except OSError:
                 pass
+    # signals to the shim's group, ignored: the children whose output it
+    # passes may outlive them
     for sig in FORWARDED:
-        signal.signal(sig, signal.SIG_DFL)
+        signal.signal(sig, signal.SIG_IGN)
     while (poller := pumping(live)).handlers:
         poller.wait()
     os._exit(0)
@@ -505,30 +545,63 @@ class NotRun(Exception):
         super().__init__(self.why)
 
 
+def environ() -> dict[bytes, bytes]:
+    """The env the shim started with, less VIVI_*: the CLI's. Not
+    os.environ — Python adds to it (LC_CTYPE, coercing a C locale)."""
+    try:
+        with open("/proc/self/environ", "rb") as f:
+            entries = f.read().split(b"\0")
+    except OSError:  # no /proc
+        entries = [k + b"=" + v for k, v in os.environb.items()]
+    env = {}
+    for entry in entries:
+        k, _, v = entry.partition(b"=")
+        if k and not k.startswith(b"VIVI_"):
+            env[k] = v
+    return env
+
+
 class Child:
-    """The CLI's process; signals sent to the shim, forwarded to it."""
+    """The CLI's process. Signals sent to the shim, forwarded to it: caught
+    from before its start — held meanwhile, none lost. One its caller
+    ignores stays ignored, by both."""
 
     def __init__(self, real: str, argv: list[str], stdin: int | None,
                  stdout: int | None, stderr: int | None):
-        env = {k: v for k, v in os.environb.items()
-               if not k.startswith(b"VIVI_")}
+        self.held: list[int] | None = []  # None once the CLI runs
+        caught = [sig for sig in FORWARDED
+                  if signal.getsignal(sig) is not signal.SIG_IGN]
+        for sig in caught:
+            signal.signal(sig, self.forward)
         try:
             # close_fds off: the caller's fds reach the CLI, e.g. a `<(...)`;
             # the shim's own are close-on-exec
             self.p = subprocess.Popen(argv, executable=real, stdin=stdin,
-                                      stdout=stdout, stderr=stderr, env=env,
-                                      close_fds=False)
+                                      stdout=stdout, stderr=stderr,
+                                      env=environ(), close_fds=False)
         except OSError as e:
+            # not run: a signal held ends the shim, as before the CLI's start
+            for sig in caught:
+                signal.signal(sig, signal.SIG_DFL)
+            for sig in self.held:
+                os.kill(os.getpid(), sig)
             raise NotRun(e) from e
-        self.pidfd: int | None
+        self.pidfd: int | None = None
         try:
             self.pidfd = PIDFD_OPEN(self.p.pid) if PIDFD_OPEN else None
         except OSError:
-            self.pidfd = None
-        for sig in FORWARDED:
-            signal.signal(sig, self.forward)
+            pass
+        held, self.held = self.held, None
+        for sig in held:
+            self.send(sig)
 
     def forward(self, sig: int, _frame: object) -> None:
+        if self.held is not None:
+            self.held.append(sig)
+        else:
+            self.send(sig)
+
+    def send(self, sig: int) -> None:
         try:
             if self.pidfd is not None and PIDFD_SEND:  # safe from PID reuse
                 PIDFD_SEND(self.pidfd, sig)
@@ -577,13 +650,14 @@ def run(real: str, argv: list[str], stdin: Stdin,
     # lacking a pidfd
     backoff = Backoff()
     while not child.exited():
+        stdin.sync()
         poller = pumping(outputs.values())
         if child.pidfd is not None:
             poller.watch(child.pidfd)
         if stdin.wants_data():
             poller.watch(0, stdin.feed)
             backoff.reset()
-        polled = stdin.fed or child.pidfd is None
+        polled = stdin.pending() or child.pidfd is None
         poller.wait(backoff.next() if polled else None)
     stdin_kept = stdin.close()
 
@@ -652,7 +726,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except KeyboardInterrupt:  # before the CLI started
-        sys.exit(128 + signal.SIGINT)
+    sys.exit(main())
