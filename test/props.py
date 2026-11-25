@@ -214,15 +214,25 @@ def session_round_trip(session: Session):
 
 
 finite = st.floats(0, 2e9)
-invocation_records = st.fixed_dictionaries(
-    {"ts": finite, "argv": st.lists(plain, min_size=1, max_size=3),
-     "cwd": plain, "pid": st.integers(0, 1 << 22),
-     "ppid": st.integers(0, 1 << 22), "parent_cmd": plain, "stdin": plain,
-     "stdout": plain, "stderr": plain, "exit": st.integers(0, 255)},
-    optional={"refused": st.just(True),
-              "truncated": st.lists(st.sampled_from(["stdin", "stdout",
-                                                     "stderr"]),
-                                    min_size=1, max_size=3)})
+started = {"ts": finite, "argv": st.lists(plain, min_size=1, max_size=3),
+           "cwd": plain, "pid": st.integers(0, 1 << 22),
+           "ppid": st.integers(0, 1 << 22), "parent_cmd": plain}
+
+
+def ended(*outputs: str) -> st.SearchStrategy:
+    """Records of an invocation recorded to its end, with these outputs."""
+    streams = ["stdin", *outputs]
+    return st.fixed_dictionaries(
+        {**started, **dict.fromkeys(streams, plain),
+         "exit": st.integers(0, 255)},
+        optional={"refused": st.just(True),
+                  "truncated": st.lists(st.sampled_from(streams),
+                                        min_size=1, max_size=3)})
+
+
+invocation_records = (  # trace.schema.json's shapes
+    ended("stdout", "stderr") | ended("merged")
+    | st.fixed_dictionaries({**started, "unfinished": st.just(True)}))
 # JSON-RPC as an odd client or server may send it: any shape where a field
 # is read
 odd_rpc = st.fixed_dictionaries({}, optional={

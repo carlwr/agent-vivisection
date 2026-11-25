@@ -20,6 +20,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import typing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -144,9 +145,10 @@ def main(tmp):
     check(t.trace[0]["argv"] == ["tool", "0", "one"]
           and "tool 0 one" in t.trace[0]["parent_cmd"], "argv, parent_cmd")
     piped = t.trace[1]
-    check(piped["stdin"] == "in\n" and piped["stdout"] == "3 two\nin\n"
-          and piped["exit"] == 3, "stdin captured, exit code passed through")
-    check(t.trace[3]["exit"] == 127 and "budget exhausted" in t.final,
+    check(piped.get("stdin") == "in\n"
+          and piped.get("stdout") == "3 two\nin\n" and piped.get("exit") == 3,
+          "stdin captured, exit code passed through")
+    check(t.trace[3].get("exit") == 127 and "budget exhausted" in t.final,
           "refusal reaches the AUT")
     calls = tracelog.tool_calls(messages(t.dir.mcp_trace))
     check([bool(m.get("refused")) for m in calls] == [False] * 3 + [True],
@@ -181,7 +183,7 @@ def main(tmp):
         n = sh("head -c 2000000 /dev/zero | tool 0 | head -c 3 | wc -c")
         print(n.strip())
     """)
-    check(len(t.trace) == 2 and len(t.trace[0]["stdout"]) == 2000006
+    check(len(t.trace) == 2 and len(t.trace[0].get("stdout", "")) == 2000006
           and t.final.split() == ["2000006", "3"],
           "2 MB through the shim; a closed pipe still leaves a record")
 
@@ -275,7 +277,7 @@ def shim_fidelity(tmp, base, turn):
     the CLI reads — a `while read` loop around it, a slow producer, a
     partial reader; SIGPIPE; signals forwarded, a death by one re-raised;
     argv[0] its name, no VIVI_* in its env; odd argv bytes; a closed
-    stdout; a directory as stdin."""
+    stdout; a directory as stdin; a call running past the turn."""
     s = SessionDir(tmp / "s9")
     tools = [x for t in ("stat", "head", "yes", "sleep", "env")
              for x in ("--tool", t)]
@@ -335,6 +337,13 @@ def shim_fidelity(tmp, base, turn):
     check(out.get("dirin") == "directory\n0\n"
           and any(x["argv"][-1] == "/dev/stdin" for x in by.get("stat", [])),
           "a directory as stdin: the CLI's, the call traced")
+    t = turn(s, r"""
+        print(sh("setsid sleep 30 </dev/null >/dev/null 2>&1 & echo ok"))
+    """)
+    left = [x for x in t.trace if x.get("unfinished")]
+    check(t.stats["unfinished"] == 1 and len(left) == 1
+          and left[0]["argv"] == ["sleep", "30"] and "exit" not in left[0],
+          "a call running past the turn: settled, unfinished")
     rig("stop", s.path)
 
 
@@ -621,16 +630,27 @@ def schemas(tmp):
     check({n for n, _ in records} == set(schema)
           and all(valid(x, schema[n]) for n, x in records),
           f"all {len(records)} trace records match their schemas")
-    x = next(x for n, x in records if n == "trace")
+    x = next(x for n, x in records if n == "trace" and "stdout" in x)
     drifted = [{**x, "extra": 1}, {**x, "refused": False},
-               {k: v for k, v in x.items() if k != "exit"}]
+               {k: v for k, v in x.items() if k != "exit"},
+               {**x, "merged": ""}, {**x, "unfinished": True}]
     check(not any(valid(d, schema["trace"]) for d in drifted),
-          "schema check rejects drift: extra, wrong-valued, missing fields")
-    types = {"trace": tracelog.Invocation, "mcp-trace": tracelog.Message}
-    check(all(t.__required_keys__ == set(schema[n]["required"])
-              and t.__required_keys__ | t.__optional_keys__
-              == set(schema[n]["properties"]) for n, t in types.items()),
-          "tracelog's record types: their schemas' fields")
+          "schema check rejects drift: extra, wrong-valued, missing fields, "
+          "two shapes")
+    types = {"trace": typing.get_args(tracelog.Invocation),
+             "mcp-trace": (tracelog.Message,)}
+    check(all([(t.__required_keys__, t.__required_keys__ | t.__optional_keys__)
+               for t in types[n]] == shapes(schema[n]) for n in types),
+          "tracelog's record types: their schemas' shapes")
+
+
+def shapes(schema):
+    """A record schema's shapes, oneOf's branches over the common part: each
+    as (required fields, all fields)."""
+    required, fields = set(schema["required"]), set(schema["properties"])
+    return [(required | set(b["required"]),
+             fields - {k for k, v in b["properties"].items() if v is False})
+            for b in schema.get("oneOf", [{"required": [], "properties": {}}])]
 
 
 if __name__ == "__main__":

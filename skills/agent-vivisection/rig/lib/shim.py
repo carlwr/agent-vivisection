@@ -17,8 +17,10 @@ Env — VIVI_* reach neither the CLI nor its children:
 
 The CLI runs as its caller would run it — fds, env, argv[0], exit status,
 death by a signal, signals it ignores — but for:
-- stdout and stderr: pipes, streamed through (Output); their writes,
-  merged by the caller (2>&1), may reorder within a burst
+- stdout and stderr: pipes, streamed through (Output) — one for both
+  where the caller's reach one file (Outputs), its order kept; a write error
+  past the pipe (ENOSPC: a full disk, /dev/full) is not the CLI's — its
+  writes succeed, and once the shim's fail, its next ones get SIGPIPE
 - stdin, a pipe or socket: a pipe, fed as the CLI reads (PipeStdin); read
   by another process at the same time, both may get the same bytes, and
   miss others
@@ -55,7 +57,7 @@ import sys
 import termios
 import time
 from collections.abc import Callable, Collection, Iterable
-from typing import NamedTuple, NoReturn, Protocol
+from typing import Any, NamedTuple, NoReturn, Protocol, cast
 
 import tracelog
 
@@ -124,8 +126,7 @@ class Ran(NamedTuple):
 
     status: int  # the CLI's exit status; negative: killed by that signal
     stdin: Kept  # what it read
-    stdout: Kept
-    stderr: Kept
+    outputs: dict[tracelog.Output, Kept]  # what it wrote (Outputs.kept)
     refused: bool = False  # past the budget: not run
 
 
@@ -137,19 +138,24 @@ def caller_of(argv: list[str]) -> tracelog.Caller:
 
 
 def invocation(caller: tracelog.Caller, ts: float,
-               ran: Ran) -> tracelog.Invocation:
-    record: tracelog.Invocation = {
-        "ts": ts, **caller, "stdin": ran.stdin.text(),
-        "stdout": ran.stdout.text(), "stderr": ran.stderr.text(),
+               ran: Ran) -> tracelog.Separate | tracelog.Merged:
+    """The record: Separate or Merged, as `ran.outputs`' streams."""
+    streams: dict[tracelog.Stream, Kept] = {"stdin": ran.stdin, **ran.outputs}
+    record: dict[str, Any] = {
+        "ts": ts, **caller, **{k: v.text() for k, v in streams.items()},
         "exit": tracelog.shell_status(ran.status)}
     if ran.refused:
         record["refused"] = True
-    streams: dict[tracelog.Stream, Kept] = {
-        "stdin": ran.stdin, "stdout": ran.stdout, "stderr": ran.stderr}
-    cut: list[tracelog.Stream] = [k for k, v in streams.items() if v.cut]
+    cut = [k for k, v in streams.items() if v.cut]
     if cut:
         record["truncated"] = cut
-    return record
+    return cast(tracelog.Separate | tracelog.Merged, record)
+
+
+def told(msg: bytes) -> dict[tracelog.Output, Kept]:
+    """The outputs of a CLI that did not run: the shim's message on
+    stderr."""
+    return {"stdout": Kept(), "stderr": Kept(msg)}
 
 
 # --- fds ---
@@ -519,6 +525,45 @@ class Output:
             self.open = False
 
 
+def one_file(a: int, b: int) -> bool:
+    """Whether fds a and b reach one file — a pipe, tty, socket. Not whether
+    they share an open file description (kcmp(2): seccomp denies it)."""
+    sa, sb = os.fstat(a), os.fstat(b)
+    return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+
+
+class Outputs:
+    """The CLI's stdout and stderr, a pipe each; one for both when the
+    caller's reach one file — 2>&1, one tty: their writes keep the order the
+    caller would see, recorded as one stream (merged)."""
+
+    def __init__(self, shut: Collection[int]):
+        fds = [fd for fd in (1, 2) if fd not in shut]
+        self.merged = fds == [1, 2] and one_file(1, 2)
+        if self.merged:
+            both = Output(1)
+            self.by_fd = {1: both, 2: both}
+        else:
+            self.by_fd = {fd: Output(fd) for fd in fds}
+        self.all = list(dict.fromkeys(self.by_fd.values()))
+
+    def child_fd(self, fd: int) -> int | None:
+        """The CLI's fd 1 or 2; None: closed, as the caller's."""
+        o = self.by_fd.get(fd)
+        return o.w if o else None
+
+    def kept(self) -> dict[tracelog.Output, Kept]:
+        """What the CLI wrote, by stream: stdout and stderr — a closed one
+        empty — or merged."""
+        if self.merged:
+            return {"merged": self.by_fd[1].kept}
+        return {"stdout": self.of(1), "stderr": self.of(2)}
+
+    def of(self, fd: int) -> Kept:
+        o = self.by_fd.get(fd)
+        return o.kept if o else Kept()
+
+
 def handoff(outputs: Iterable[Output]) -> None:
     """Outputs open past the CLI's exit — children it left hold them: a
     forked forwarder passes them through to EOF, so the shim exits as the
@@ -651,19 +696,19 @@ def run(real: str, argv: list[str], stdin: Stdin,
         shut: Collection[int]) -> Ran:
     """Run the CLI, I/O streamed through until it exits. `shut`: std fds
     closed — the CLI's too, nothing recorded."""
-    outputs = {fd: Output(fd) for fd in (1, 2) if fd not in shut}
-    out, err = (outputs[fd].w if fd in outputs else None for fd in (1, 2))
+    outputs = Outputs(shut)
     try:
-        child = Child(real, argv, stdin.child_fd, out, err)
+        child = Child(real, argv, stdin.child_fd, outputs.child_fd(1),
+                      outputs.child_fd(2))
     finally:
-        for o in outputs.values():
+        for o in outputs.all:
             o.started()
     # polled, not signalled: the CLI's reads of its stdin pipe; its exit,
     # lacking a pidfd
     backoff = Backoff()
     while not child.exited():
         stdin.sync()
-        poller = pumping(outputs.values())
+        poller = pumping(outputs.all)
         if child.pidfd is not None:
             poller.watch(child.pidfd)
         if stdin.wants_data():
@@ -675,12 +720,11 @@ def run(real: str, argv: list[str], stdin: Stdin,
 
     end = time.monotonic() + DRAIN_S
     while time.monotonic() < end:
-        poller = pumping(outputs.values())
+        poller = pumping(outputs.all)
         if not (poller.handlers and poller.wait(QUIET_S)):
             break
-    handoff(outputs.values())
-    out, err = (outputs[fd].kept if fd in outputs else Kept() for fd in (1, 2))
-    return Ran(child.status, stdin_kept, out, err)
+    handoff(outputs.all)
+    return Ran(child.status, stdin_kept, outputs.kept())
 
 
 def attempt(real: str, argv: list[str], stdin: Stdin,
@@ -691,14 +735,14 @@ def attempt(real: str, argv: list[str], stdin: Stdin,
     except NotRun as e:
         msg = f"{argv[0]}: {e.why}\n".encode()
         emit(2, msg)
-        return Ran(e.status, stdin.close(), Kept(), Kept(msg))
+        return Ran(e.status, stdin.close(), told(msg))
 
 
 def refusal(name: str, cap: int) -> Ran:
     """Past the budget: not run, the caller told."""
     msg = f"{name}: {tracelog.exhausted(cap)}\n".encode()
     emit(2, msg)
-    return Ran(NOT_FOUND, Kept(), Kept(), Kept(msg), refused=True)
+    return Ran(NOT_FOUND, Kept(), told(msg), refused=True)
 
 
 def die_by(sig: int) -> NoReturn:
@@ -726,13 +770,17 @@ def main() -> int:
     cap = int(env.get("VIVI_MAX_INVOCATIONS") or 0)
     argv = [name, *sys.argv[1:]]
     caller = caller_of(argv)
+    note = None
     if tracelog.reserve(trace, name, cap):
         stdin = stdin_of()  # a closed fd 0, held: inherited, still closed
         ts = time.time()
+        note = tracelog.underway(trace, {**caller, "ts": ts})
         ran = attempt(real, argv, stdin, shut)
     else:
         ts, ran = time.time(), refusal(name, cap)
     tracelog.append(trace, invocation(caller, ts, ran))
+    if note:
+        note.unlink()
     if ran.status < 0:
         die_by(-ran.status)
     return ran.status

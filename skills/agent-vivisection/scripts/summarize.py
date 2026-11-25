@@ -11,7 +11,8 @@ calls left out):
                    AUT piping it (`| head`) reads less
     subcommands    {first non-flag arg: count}
     help_calls     calls with --help / -h, or a `help` subcommand
-    errors         [{argv, stderr: its head}] of nonzero exits
+    errors         [{argv, stderr: its head}] of nonzero exits — a
+                   merged call's (2>&1): {argv, merged: its head}
     post_help      command lines after the first help call, help calls
                    dropped; shell-quoted (`put 'a b'`: one arg)
     post_help_sub  {sub: command lines of sub after its first help call}
@@ -62,14 +63,28 @@ HEAD = ("session", *IDENTITY, "tool_sha256")  # a record's identity
 PRICED = ("input", "cache_read", "cache_write", "output")
 
 
+ERROR_HEAD = 200  # chars of an error's output kept
+
+
 @dataclass
 class Call:
     """A CLI invocation that ran."""
 
     ts: float
     argv: list[str]
-    exit: int
-    stderr: str
+    exit: int | None  # None: unfinished
+    error: dict[str, str]  # its stderr's head, by field (error_head)
+    output_chars: int
+
+    @classmethod
+    def of(cls, r: tracelog.Invocation) -> "Call":
+        if "unfinished" in r:  # no streams, no exit
+            return cls(r["ts"], r["argv"], None, {}, 0)
+        if "merged" in r:
+            chars = len(r["merged"])
+        else:
+            chars = len(r["stdout"]) + len(r["stderr"])
+        return cls(r["ts"], r["argv"], r["exit"], error_head(r), chars)
 
     @property
     def line(self) -> str:
@@ -89,6 +104,14 @@ class Call:
         if any(x in HELP_FLAGS for x in args):
             return self.sub or ""
         return None
+
+
+def error_head(r: tracelog.Separate | tracelog.Merged) -> dict[str, str]:
+    """What a call wrote to stderr, its head: {"stderr": …} — merged, the
+    two as one: {"merged": …}."""
+    if "merged" in r:
+        return {"merged": r["merged"][:ERROR_HEAD]}
+    return {"stderr": r["stderr"][:ERROR_HEAD]}
 
 
 def informed(calls: list[Call], sub: str | None = None) -> list[str]:
@@ -123,16 +146,15 @@ def text_chars(content: Any) -> int:
                if isinstance(c, dict) and isinstance(c.get("text"), str))
 
 
-def cli_signals(calls: list[Call], chars: int) -> dict[str, Any]:
+def cli_signals(calls: list[Call]) -> dict[str, Any]:
     """One CLI's calls, in time order, as its `cli` entry."""
     helps = {c.help for c in calls if c.help is not None}
     return {
         "calls": len(calls),
-        "output_chars": chars,
+        "output_chars": sum(c.output_chars for c in calls),
         "subcommands": dict(Counter(c.sub or "(none)" for c in calls)),
         "help_calls": sum(c.help is not None for c in calls),
-        "errors": [{"argv": c.argv, "stderr": c.stderr[:200]}
-                   for c in calls if c.exit],
+        "errors": [{"argv": c.argv, **c.error} for c in calls if c.exit],
         "post_help": informed(calls),
         "post_help_sub": {s: informed(calls, s) for s in sorted(helps - {""})},
     }
@@ -141,13 +163,9 @@ def cli_signals(calls: list[Call], chars: int) -> dict[str, Any]:
 def by_cli(records: list[tracelog.Invocation]) -> dict[str, Any]:
     """The trace's records that ran, as {CLI name: its `cli` entry}."""
     calls: dict[str, list[Call]] = {}
-    chars: Counter[str] = Counter()
     for r in sorted(tracelog.ran(records), key=lambda r: r["ts"]):
-        name = r["argv"][0]
-        calls.setdefault(name, []).append(
-            Call(r["ts"], r["argv"], r["exit"], r["stderr"]))
-        chars[name] += len(r["stdout"]) + len(r["stderr"])
-    return {name: cli_signals(cs, chars[name]) for name, cs in calls.items()}
+        calls.setdefault(r["argv"][0], []).append(Call.of(r))
+    return {name: cli_signals(cs) for name, cs in calls.items()}
 
 
 def result_chars(records: list[tracelog.Message],

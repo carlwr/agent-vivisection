@@ -221,6 +221,9 @@ class TurnStats:
     by_tool: dict[str, int]  # CLI invocations run, per tool
     mcp_calls: int  # MCP tool calls run
     refused: int  # calls refused past the budget, CLI and MCP
+    # CLI invocations among those run whose end the shim never recorded:
+    # killed outright, or running past the turn (trace: `unfinished`)
+    unfinished: int
     # transcript lines naming rig internals: the AUT looked behind its tools
     # (read a wrapper, the shim, rig files); a heuristic — `ls /opt` alone
     # goes unflagged

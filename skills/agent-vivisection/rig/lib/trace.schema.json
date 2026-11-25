@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "trace shim record",
-  "description": "One record per CLI invocation through the shim, refused ones included. The trace file is JSONL: one record per line.",
+  "description": "One record per CLI invocation through the shim, refused ones included — of one of three shapes (oneOf), told apart by key: separate (stdout, stderr), merged (merged: the two as one), unfinished (no end recorded). The trace file is JSONL: one record per line.",
   "type": "object",
   "required": [
     "ts",
@@ -9,11 +9,7 @@
     "cwd",
     "pid",
     "ppid",
-    "parent_cmd",
-    "stdin",
-    "stdout",
-    "stderr",
-    "exit"
+    "parent_cmd"
   ],
   "additionalProperties": false,
   "properties": {
@@ -63,11 +59,39 @@
       "const": true,
       "description": "Present when the invocation budget was spent: the real binary did not run."
     },
+    "merged": {
+      "type": "string",
+      "description": "In place of stdout and stderr when the caller's reached one file (`2>&1`, one tty, an agent's shell tool giving both one pipe): the CLI wrote both to one pipe, their order kept — what it wrote, as stdout, the two not told apart."
+    },
+    "unfinished": {
+      "const": true,
+      "description": "Present when the shim never recorded the invocation's end — killed outright (SIGKILL, e.g. an agent CLI tearing down its commands), or the CLI still running when the turn ended: what it started with only, no streams nor exit. Added at the turn's end (tracelog.settle)."
+    },
     "truncated": {
       "type": "array",
-      "items": { "enum": ["stdin", "stdout", "stderr"] },
+      "items": { "enum": ["stdin", "stdout", "stderr", "merged"] },
       "minItems": 1,
       "description": "Present when a stream passed the shim's keep limit (shim.py KEEP): the field holds its start; the CLI and its reader got all of it."
     }
-  }
+  },
+  "oneOf": [
+    {
+      "title": "separate",
+      "required": ["stdin", "stdout", "stderr", "exit"],
+      "properties": { "merged": false, "unfinished": false }
+    },
+    {
+      "title": "merged",
+      "required": ["stdin", "merged", "exit"],
+      "properties": { "stdout": false, "stderr": false, "unfinished": false }
+    },
+    {
+      "title": "unfinished",
+      "required": ["unfinished"],
+      "properties": {
+        "stdin": false, "stdout": false, "stderr": false, "merged": false,
+        "exit": false, "refused": false, "truncated": false
+      }
+    }
+  ]
 }

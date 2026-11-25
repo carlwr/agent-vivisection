@@ -21,6 +21,8 @@ Claude Code CLI (`claude -p`). Auth, the first set: `ANTHROPIC_API_KEY` (API bil
 
 `Bash`, `Read`; `--no-tools`: none at all.
 
+`Bash` gives a command one pipe for stdout and stderr: trace records `merged`, but where the command line splits them.
+
 MCP servers: `--mcp-config` from the rig's map; their tools appear as `mcp__<server>__<tool>`.
 
 ## Shell functions

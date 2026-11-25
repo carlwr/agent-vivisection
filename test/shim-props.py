@@ -68,6 +68,8 @@ if end == "signal":
 sys.exit(arg)
 """
 STDIN = ["pipe", "socket", "file", "devnull", "closed", "wronly"]
+# a record's stream fields, of any shape
+STREAMS = ("stdin", "stdout", "stderr", "merged")
 # fatal by default — the shim, too, dies by them
 FATAL = [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGILL,
          signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGKILL,
@@ -85,6 +87,7 @@ class Plan:
     ops: list[list]  # the CLI's
     end: tuple[str, int]  # ("exit", status) or ("signal", number)
     args: list[bytes]
+    merged: bool  # stderr to stdout's pipe: 2>&1
 
 
 @st.composite
@@ -107,7 +110,8 @@ def plans(draw) -> Plan:
                 skip=draw(st.integers(0, len(data))), chunks=chunks,
                 ops=[list(op) for op in ops], end=end,
                 args=draw(st.lists(st.binary(max_size=12).map(
-                    lambda b: b.replace(b"\0", b"")), max_size=4)))
+                    lambda b: b.replace(b"\0", b"")), max_size=4)),
+                merged=draw(st.booleans()))
 
 
 class Offer:
@@ -242,8 +246,9 @@ def offer(plan: Plan, tmp: Path) -> Offer:
 @given(plans())
 def invocation(plan: Plan):
     """The CLI reads what is offered, in order, from where its caller left
-    it, and leaves the rest; its output, argv and end pass through; the
-    record holds them."""
+    it, and leaves the rest; its output, argv and end pass through — stdout
+    and stderr merged by the caller, in the order written; the record holds
+    them — merged, as one stream."""
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         cli = tmp / "cli"
@@ -258,8 +263,10 @@ def invocation(plan: Plan):
         try:
             stdin.start()
             p = subprocess.run([*SHIM, *plan.args], stdin=stdin.fd,
-                               capture_output=True, env=env, timeout=60,
-                               preexec_fn=stdin.preexec)
+                               stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT if plan.merged
+                               else subprocess.PIPE,
+                               env=env, timeout=60, preexec_fn=stdin.preexec)
             left = stdin.rest()
         finally:
             stdin.close()
@@ -268,12 +275,14 @@ def invocation(plan: Plan):
         argv = [bytes.fromhex(a) for a in seen["argv"]]
         records = tracelog.invocations(trace, strict=True)
 
-    out = b"".join(bytes.fromhex(a) for op, a in plan.ops if op == "out")
-    err = b"".join(bytes.fromhex(a) for op, a in plan.ops if op == "err")
+    def written(*to: str) -> bytes:
+        return b"".join(bytes.fromhex(a) for op, a in plan.ops if op in to)
+    out, err = ((written("out", "err"), b"") if plan.merged
+                else (written("out"), written("err")))
     end, arg = plan.end
     assert got == stdin.offered[:len(got)], f"read: {show(got)}"
     assert left == stdin.offered[len(got):], f"left: {show(left)}"
-    assert (p.stdout, p.stderr) == (out, err), \
+    assert (p.stdout, p.stderr or b"") == (out, err), \
         f"output: {show(p.stdout)}, {show(p.stderr)}"
     assert argv[1:] == plan.args, f"argv: {show(argv)}"
     assert seen["fd0"] == (plan.stdin != "closed"), f"fd 0: {seen}"
@@ -281,9 +290,12 @@ def invocation(plan: Plan):
         f"status: {p.returncode}"
     assert len(records) == 1, f"records: {show(records)}"
     [r] = records
-    text = {k: v.decode("utf-8", "replace") for k, v in
-            {"stdin": got, "stdout": out, "stderr": err}.items()}
-    assert {k: r[k] for k in text} == text, f"record: {show(r)}"
+    streams = ({"stdin": got, "merged": out} if plan.merged
+               else {"stdin": got, "stdout": out, "stderr": err})
+    text = {k: v.decode("utf-8", "replace") for k, v in streams.items()}
+    assert {k: v for k, v in r.items() if k in STREAMS} == text, \
+        f"record: {show(r)}"
+    assert "exit" in r, f"record: {show(r)}"
     assert r["argv"] == ["cli", *(a.decode("utf-8", "replace")
                                   for a in plan.args)], f"record: {show(r)}"
     assert r["exit"] == (arg if end == "exit" else 128 + arg), \
@@ -344,6 +356,7 @@ def signals(sends: list[tuple[float, signal.Signals]]):
         return
     [r] = records
     assert b"shim" not in err, f"stderr: {show(err)}"
+    assert "exit" in r, f"record: {show(r)}"
     status = r["exit"] if r["exit"] < 128 else 128 - r["exit"]
     assert p.returncode == status, f"status: {p.returncode}, {show(r)}"
     if caught is None:  # killed by one before it could catch it
@@ -390,6 +403,7 @@ def not_run():
                                stdin=subprocess.DEVNULL)
             [r] = tracelog.invocations(trace, strict=True)
             msg = f"cli: {why}\n"
+            assert "stderr" in r, f"{name}: {show(r)}"
             assert (p.returncode, p.stderr, r["exit"], r["stderr"]) == (
                 status, msg.encode(), status, msg), f"{name}: {show(r)}"
 
@@ -404,7 +418,8 @@ def keep_limit(chunks: list[bytes], keep: int):
         stdin = shim.Kept()
         for chunk in chunks:
             stdin.add(chunk)
-        ran = shim.Ran(0, stdin, shim.Kept(), shim.Kept())
+        ran = shim.Ran(0, stdin, {"stdout": shim.Kept(),
+                                  "stderr": shim.Kept()})
         caller: tracelog.Caller = {"argv": ["cli"], "cwd": "/", "pid": 1,
                                    "ppid": 0, "parent_cmd": ""}
         r = shim.invocation(caller, 0.0, ran)

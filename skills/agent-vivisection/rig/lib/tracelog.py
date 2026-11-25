@@ -1,7 +1,7 @@
-"""Trace logs and invocation budgets: written by the shim and mcp-proxy, read
-by the rig and summarize. Records: trace.schema.json (Invocation),
-mcp-trace.schema.json (Message) — the self-test holds the types to them, and
-typed reads the records.
+"""Trace logs, invocation budgets, notes of invocations under way: written by
+the shim and mcp-proxy, read by the rig and summarize. Records:
+trace.schema.json (Invocation), mcp-trace.schema.json (Message) — the
+self-test holds the types to them, and typed reads the records.
 
 Writers take an exclusive lock on the file they write: concurrent
 invocations neither tear records nor overspend a budget."""
@@ -21,7 +21,8 @@ from typing import (
     cast,
 )
 
-Stream = Literal["stdin", "stdout", "stderr"]
+Output = Literal["stdout", "stderr", "merged"]  # a record's, by shape
+Stream = Literal["stdin"] | Output
 # an MCP message's direction: client to server, back
 Direction = Literal["c2s", "s2c"]
 C2S: Final = "c2s"
@@ -38,16 +39,37 @@ class Caller(TypedDict):
     parent_cmd: str
 
 
-class Invocation(Caller):
-    """A CLI invocation, by the shim."""
+class Started(Caller):
+    """A CLI invocation as it starts."""
 
     ts: float
+
+
+class Ended(Started):
+    """A CLI invocation recorded to its end: Separate or Merged."""
+
     stdin: str
-    stdout: str
-    stderr: str
     exit: int
     refused: NotRequired[Literal[True]]
     truncated: NotRequired[list[Stream]]
+
+
+class Separate(Ended):
+    stdout: str
+    stderr: str
+
+
+class Merged(Ended):
+    merged: str  # stdout and stderr, one stream
+
+
+class Unfinished(Started):
+    unfinished: Literal[True]
+
+
+# a CLI invocation, by the shim — trace.schema.json's shapes (oneOf), in
+# order; a reader tells them apart by key: `"merged" in r`
+Invocation = Separate | Merged | Unfinished
 
 
 class Message(TypedDict):
@@ -70,6 +92,34 @@ def append(trace: str | Path, record: Invocation | Message) -> None:
     with open(trace, "a", encoding="utf-8", errors="backslashreplace") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+UNDERWAY = ".underway."  # a note's infix, after the trace's name
+
+
+def underway(trace: str | Path, started: Started) -> Path:
+    """Note an invocation under way, beside the trace: its shim removes the
+    note once the record is appended — or settle() makes one of it."""
+    note = Path(f"{trace}{UNDERWAY}{started['pid']}-{started['ts']}")
+    note.write_text(json.dumps(started))
+    return note
+
+
+def settle(trace: Path) -> int:
+    """The invocations still under way, as Unfinished records appended to
+    the trace, their notes removed; how many. Under way when the trace is
+    taken: the shim killed outright, or the CLI still running."""
+    settled = 0
+    for note in sorted(trace.parent.glob(f"{trace.name}{UNDERWAY}*")):
+        try:
+            started = json.loads(note.read_bytes())
+        except ValueError:  # the AUT can write to its traces
+            started = None
+        if isinstance(started, dict):
+            append(trace, cast(Unfinished, {**started, "unfinished": True}))
+            settled += 1
+        note.unlink()
+    return settled
 
 
 def reserve(trace: str, name: str, cap: int) -> bool:
@@ -148,12 +198,14 @@ TYPES = {"object": dict, "array": list, "string": str, "integer": int,
          "number": (int, float), "boolean": bool}
 KEYWORDS = {"$schema", "title", "description", "type", "required",
             "properties", "additionalProperties", "items", "minItems", "enum",
-            "const"}
+            "const", "oneOf"}
 
 
-def valid(x: Any, schema: dict[str, Any]) -> bool:
+def valid(x: Any, schema: dict[str, Any] | bool) -> bool:
     """x against a JSON Schema: the draft-07 keywords the trace schemas use;
     another keyword raises, so a schema edit can't pass unchecked."""
+    if isinstance(schema, bool):  # true: anything; false: nothing
+        return schema
     unknown = set(schema) - KEYWORDS
     if unknown:
         raise ValueError(f"schema keywords unsupported: {unknown}")
@@ -166,6 +218,9 @@ def valid(x: Any, schema: dict[str, Any]) -> bool:
         if type(x) is not type(const) or x != const:
             return False
     if "enum" in schema and x not in schema["enum"]:
+        return False
+    if "oneOf" in schema \
+            and sum(valid(x, s) for s in schema["oneOf"]) != 1:
         return False
     if isinstance(x, dict):
         props = schema.get("properties", {})

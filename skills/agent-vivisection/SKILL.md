@@ -237,7 +237,11 @@ Probe answers land in `final.txt`, not the trace — the CLI probe does not invo
 Per turn: `trace.jsonl` (CLI) and `mcp-trace.jsonl` (MCP). Their contract, for any analysis: `rig/lib/trace.schema.json`, `rig/lib/mcp-trace.schema.json`.
 
 - refused calls are records too, flagged `refused` — filter them out when counting what ran
-- bodies (`stdin`/`stdout`/`stderr`) and `parent_cmd` are whole — a body past a cap far beyond any context is cut, flagged `truncated` — bound what reaches context
+- a record's shape, by key — handle each:
+  - `stdout`, `stderr`
+  - `merged` in their place: one stream for the AUT (`2>&1`, or its runner's shell) — both, not told apart
+  - `unfinished`: ran, its end unrecorded — count it as run; no streams, no `exit`
+- bodies (`stdin`/`stdout`/`stderr`/`merged`) and `parent_cmd` are whole — a body past a cap far beyond any context is cut, flagged `truncated` — bound what reaches context
 - `jq -r` un-escapes: raw control bytes / ANSI reach the consumer — strip before a terminal or grep (`tr -d '\000-\010\013-\037'`)
 
 `scripts/summarize.py SESSION...`: one JSONL record per turn (`--sessions`: per session) — identity, usage, faults, trace-derived signals; fields: its header. Aggregate across turns from there; check `faults` before counting a turn.
@@ -252,8 +256,8 @@ jq -r --arg cli "$cli" 'select((.refused | not) and .argv[0] == $cli)
        | (.argv[1:] | map(select(startswith("-") | not)) | first) // "(none)"' \
   < "$trace" | sort | uniq -c | sort -rn
 
-# errors, stderr bounded
-jq -c 'select(.exit != 0) | {argv, stderr: .stderr[:200]}' < "$trace"
+# errors, stderr bounded — merged (2>&1): both; unfinished: no exit, left out
+jq -c 'select(.exit > 0) | {argv, stderr: (.stderr // .merged)[:200]}' < "$trace"
 
 # the AUT's shell lines, by their tail — what parent_cmd holds, and when it is
 # the harness's line instead: the trace schema; every command the AUT ran: `scripts/commands.py`

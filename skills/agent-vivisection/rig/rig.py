@@ -824,6 +824,7 @@ def turn(args):
     wall = time.monotonic() - t0
 
     copy_out(session, out, dst, args.prompt_file)
+    unfinished = tracelog.settle(dst.trace)
     blocked = egress_out(session, dst)
     redacted = redact(dst, secrets)
     trace = tracelog.invocations(dst.trace)
@@ -834,7 +835,7 @@ def turn(args):
         invocations=len(tracelog.ran(trace)),
         by_tool=dict(Counter(r["argv"][0] for r in tracelog.ran(trace))),
         mcp_calls=len(tracelog.ran(calls)),
-        refused=len(tracelog.refused(trace + calls)),
+        refused=len(tracelog.refused(trace + calls)), unfinished=unfinished,
         probe_aware=probe_aware(dst), redacted=redacted,
         egress_denied=blocked, interrupted=interrupted)
     stats.save(dst)
@@ -868,8 +869,9 @@ def report(stats: TurnStats, dst: TurnDir[Path]) -> str:
     cut = (f", interrupted by {signal.Signals(stats.interrupted).name}"
            if stats.interrupted else "")
     return (f"turn {stats.turn}: exit {stats.exit}{cut}, {stats.wall_s:.0f}s, "
-            f"{stats.invocations} CLI invocations, {stats.mcp_calls} MCP "
-            f"calls, {stats.refused} refused{blocked} -> {dst.path}")
+            f"{stats.invocations} CLI invocations ({stats.unfinished} "
+            f"unfinished), {stats.mcp_calls} MCP calls, {stats.refused} "
+            f"refused{blocked} -> {dst.path}")
 
 
 def revoke(args):
