@@ -28,6 +28,8 @@ claude 'In ~/src/my-tool/, the HEAD commit has an adjusted --help output vs. at 
 - an API key or a subscription login that works with at least one of the _runners_
 - (typically:) a CLI and/or _MCP server_ to test in the form of a linux build, or sources that the _orchestrator_ can use to build one
   - the build must match the docker engine's architecture, e.g. `arm64` on _Apple Silicon_
+- (optional:) a _C_ compiler on the host
+  - only needed if the _subagent runner[^subagent-runner]_ is used
 
 <a name="ref_docker-engine"></a>
 
@@ -161,6 +163,8 @@ Similarly, [agents were not allowed](./AGENTS.md) to edit [`SECURITY.md`](./SECU
 [^tracing]: A _shim_/proxy for the CLI/MCP is used in the container to enable tracing. The underlying CLI/MCP is somewhat hidden, but the AUT might still find it and use it directly. From experience, the _orchestrator_ tends to discover that (and a built-in heuristic helps it to) and then won't use such runs when calculating statistics.
 
 [^deepseek]: A [small custom runner][deepseek runner] built into the rig: a minimal agent loop with a `bash` tool that also handles MCP servers. It calls the _DeepSeek_ chat-completions API directly which allows avoiding system prompts and also gives access to reasoning traces.
+
+[^subagent-runner]: A runner where the AUT is a subagent of the orchestrator. This means the AUT runs on the host, not in a container. Isolation aspects will be poor. This runner is mainly intended for skill development and simple self-tests.
 
 <!-- internal links -->
 

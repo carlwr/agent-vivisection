@@ -12,7 +12,7 @@ name the copy's. The turn's config, RIG_TURN's lines `KEY VALUE`:
                      recorded refused (default 0: none)
 The env reaches the CLI as is.
 
-Env mode, elsewhere: a symlink under the CLI's name. The same config by
+Env mode, elsewhere: built, or linked, under the CLI's name. The config by
 env, VIVI_* reaching neither the CLI nor its children: VIVI_REAL_BIN,
 VIVI_TRACE_DIR, VIVI_MAX_INVOCATIONS — and VIVI_NAME, the CLI's name
 (default: the invoked one).

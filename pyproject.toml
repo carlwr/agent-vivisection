@@ -20,7 +20,7 @@ ignore = [
 
 [tool.ruff.lint.isort]
 known-first-party = [
-  "proc", "rawtrace", "rig", "runner", "session", "shim", "tracelog",
+  "proc", "rawtrace", "rig", "runner", "session", "tracelog",
 ]
 
 [tool.pyright]

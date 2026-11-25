@@ -1,4 +1,4 @@
-"""Process helpers the shim and mcp-proxy share."""
+"""Process helpers: mcp-proxy's."""
 import ctypes
 import os
 import signal

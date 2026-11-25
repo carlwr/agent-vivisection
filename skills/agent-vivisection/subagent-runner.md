@@ -13,9 +13,8 @@ Orchestrator's Agent tool. Cheap, fast, in-process; useful for skill iteration b
 
 Shim on the host, by hand:
 
-- scratch dir: symlink `rig/lib/shim.py` under the target's name
-- its interpreter: the first `python3` on the subagent's PATH — it needs the rig's Python (the rig's README); macOS's bundled one is older: check `python3 -V` in a Bash call
-- per invocation: a fresh trace dir; optionally a budget — env vars: the shim's header
+- scratch dir: the shim under the target's name — `rig/rig.py shim <scratch dir>/<target name>`; it needs a C compiler (macOS: the Xcode command line tools)
+- per invocation: a fresh trace dir; optionally a budget — env vars: `rig/shim.c`'s header
 - after the run: `scripts/assemble.py <trace dir> > trace.jsonl` — the shim records raw; this makes the records
 
 ## Invocation
@@ -25,7 +24,7 @@ Agent tool, `subagent_type: general-purpose` (or per orchestrator judgement). Pa
 Each Bash tool call is a fresh subshell of the harness: env set in one call reaches neither later calls nor a subagent, and the Agent tool takes no env. Route it via the prompt:
 
 ```
-The CLI you must use is at `<absolute path to shim symlink>`. Either:
+The CLI you must use is at `<absolute path to the shim>`. Either:
 
 - invoke it via that absolute path, OR
 - prepend its directory to PATH in each Bash call.
@@ -47,7 +46,7 @@ Env not routed: the AUT resolves `<cli-name>` against the harness PATH (often a 
 
 - first turn: the Agent call; wait for completion
 - each later turn: `SendMessage` (to: its agent id or name) — context intact; the answer arrives as a new completion notification
-- revoke, between turns: remove the shim symlink
+- revoke, between turns: remove the shim
 
 Revoke is **soft** — the subagent keeps Bash, and the real-binary path is in its context:
 

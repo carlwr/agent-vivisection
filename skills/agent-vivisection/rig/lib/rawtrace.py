@@ -1,8 +1,9 @@
-"""Raw traces and invocation budgets — the shim's, written on its every
-call: cheap imports only. tracelog assembles the records.
+"""Raw traces and invocation budgets: the layout the shim (rig/shim.c)
+writes — these constants its defines, by rig.py — and mcp-proxy's budget.
+tracelog assembles the records.
 
-A trace dir (VIVI_TRACE_DIR) — the AUT's to write, so read as untrusted —
-holds:
+A trace dir (the shim's trace_dir) — the AUT's to write, so read as
+untrusted — holds:
 
   NAME.count        NAME's budget spent: a byte per invocation (reserve)
   TS-PID/           an invocation, renamed in once its start is written:
