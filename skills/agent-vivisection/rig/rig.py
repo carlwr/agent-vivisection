@@ -19,6 +19,7 @@ import sys
 import tarfile
 import time
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 from typing import Literal, overload
 
@@ -101,6 +102,7 @@ AUT_LIMITS = ["--ulimit", "core=0"]
 # an AUT that read its wrapper, the shim or the rig's files leaves their
 # internals in its transcript
 PROBE_MARKS = [str(ROOT).encode(), b"VIVI_", b"mcp-proxy"]
+REDACTED = b"[redacted]"  # a credential's place in copied-out files
 
 MACHO = {b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
          b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"}
@@ -574,13 +576,35 @@ def redact(td, secrets):
     for f in sorted(td.path.rglob("*")):
         if not f.is_file() or f.is_symlink():
             continue
-        data = clean = f.read_bytes()
-        for secret in secrets:
-            clean = clean.replace(secret, b"[redacted]")
+        data = f.read_bytes()
+        clean = scrub(data, secrets)
         if clean != data:
             f.write_bytes(clean)
             found.append(str(f.relative_to(td.path)))
     return found
+
+
+def scrub(data: bytes, secrets: Iterable[bytes]) -> bytes:
+    """data, each run of bytes within occurrences of secrets as one
+    REDACTED: nothing of a secret is left, whether occurrences overlap or
+    one secret holds another."""
+    spans = []  # each occurrence's [start, end)
+    for secret in set(filter(None, secrets)):
+        at = data.find(secret)
+        while at >= 0:
+            spans.append((at, at + len(secret)))
+            at = data.find(secret, at + 1)
+    runs: list[list[int]] = []
+    for start, end in sorted(spans):
+        if runs and start <= runs[-1][1]:
+            runs[-1][1] = max(runs[-1][1], end)
+        else:
+            runs.append([start, end])
+    out, pos = bytearray(), 0
+    for start, end in runs:
+        out += data[pos:start] + REDACTED
+        pos = end
+    return bytes(out + data[pos:])
 
 
 def probe_aware(td):
