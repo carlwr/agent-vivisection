@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
 
-from session import TurnDir, write_json
+from session import TurnDir, jsonl, write_json
 
 # the AUT's work dir, in the container — image/Dockerfile makes it
 WORK = PurePosixPath("/home/user/work")
@@ -203,14 +203,9 @@ def signal_group(p: subprocess.Popen, sig: int) -> None:
         pass
 
 
-def events(turn: Turn):
-    """The transcript's JSON lines; raw control bytes in strings tolerated,
-    other unparsable lines skipped."""
-    for line in turn.out.transcript.read_bytes().splitlines():
-        try:
-            yield json.loads(line, strict=False)
-        except ValueError:
-            pass
+def events(turn: Turn) -> Iterator[Any]:
+    """The transcript's JSON lines, read leniently: session.jsonl."""
+    return jsonl(turn.out.transcript)
 
 
 def finish(turn: Turn, final: str | None, usage: Usage) -> None:

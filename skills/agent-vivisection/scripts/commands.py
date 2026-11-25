@@ -16,6 +16,7 @@ Usage: commands.py [--grep REGEX] SESSION_DIR... > out.jsonl
 import json
 import re
 import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent / "rig" / "lib"
@@ -23,12 +24,15 @@ if sys.version_info < (3, 11):
     sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
              f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(LIB))  # the module below
-from session import SessionDir, read_json
+from session import SessionDir, TurnDir, jsonl, read_json
+
+# a turn's commands: (command line, exit status or None)
+Commands = Iterator[tuple[str, int | None]]
 
 
-def claude(td):
+def claude(td: TurnDir[Path]) -> Commands:
     calls, errors = [], {}
-    for e in lines(td.transcript):
+    for e in jsonl(td.transcript):
         content = (e.get("message") or {}).get("content")
         for c in content if isinstance(content, list) else []:
             if c.get("type") == "tool_use" and c.get("name") == "Bash":
@@ -41,16 +45,16 @@ def claude(td):
                None if err is None else int(err))
 
 
-def codex(td):
-    for e in lines(td.transcript):
+def codex(td: TurnDir[Path]) -> Commands:
+    for e in jsonl(td.transcript):
         it = e.get("item") or {}
         if e.get("type") == "item.completed" and \
                 it.get("type") == "command_execution":
             yield it.get("command", ""), it.get("exit_code")
 
 
-def opencode(td):
-    for e in lines(td.transcript):
+def opencode(td: TurnDir[Path]) -> Commands:
+    for e in jsonl(td.transcript):
         part = e.get("part") or {}
         if e.get("type") == "tool_use" and part.get("tool") == "bash":
             state = part.get("state") or {}
@@ -58,9 +62,8 @@ def opencode(td):
                    (state.get("metadata") or {}).get("exit"))
 
 
-def deepseek(td):
-    f = td.path / "transcript.json"
-    calls = json.loads(f.read_text()) if f.exists() else []
+def deepseek(td: TurnDir[Path]) -> Commands:
+    calls = read_json(td.path / "transcript.json", [])
     for call in calls:
         results = {r["id"]: r["content"]
                    for r in call.get("tool_results") or []}
@@ -71,24 +74,21 @@ def deepseek(td):
                 args = json.loads(c.get("arguments") or "{}")
             except ValueError:
                 continue
-            command = args.get("command", "")
-            m = re.match(r"\[exit=(\d+)\]", results.get(c.get("id"), ""))
-            code = int(m[1]) if m else (0 if c.get("id") in results else None)
-            yield command, code
+            yield args.get("command", ""), bash_status(results.get(c.get("id")))
 
 
-def lines(f):
-    if not f.exists():
-        return
-    for line in f.read_text(errors="replace").splitlines():
-        try:
-            yield json.loads(line)
-        except ValueError:
-            continue
+def bash_status(result: str | None) -> int | None:
+    """A deepseek `bash` result's exit status: its `[exit=N]` head, else 0;
+    None for no result, or the adapter's own ERROR (e.g. timed out)."""
+    if result is None or result.startswith("ERROR: "):
+        return None
+    m = re.match(r"\[exit=(\d+)\]", result)
+    return int(m[1]) if m else 0
 
 
-READERS = {"claude": claude, "codex": codex, "opencode": opencode,
-           "deepseek": deepseek}
+READERS: dict[str, Callable[[TurnDir[Path]], Commands]] = {
+    "claude": claude, "codex": codex, "opencode": opencode,
+    "deepseek": deepseek}
 
 
 def main(argv):

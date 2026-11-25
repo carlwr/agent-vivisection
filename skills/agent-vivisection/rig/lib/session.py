@@ -3,6 +3,7 @@
 Shared by the rig, which writes the session dir; runner adapters, whose out
 dir becomes a turn dir; and readers such as summarize."""
 import json
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePath
 from typing import Any, Generic, TypeVar
@@ -18,6 +19,21 @@ def read_json(path: Path, default=None) -> Any:
 
 def write_json(path: Path, value) -> None:
     path.write_text(json.dumps(value, indent=2) + "\n")
+
+
+def jsonl(path: Path) -> Iterator[Any]:
+    """A JSONL file's values, none if it is missing; as leniently as runners
+    write it: lines end at \\n only, raw control characters (\\r too) in
+    strings tolerated, bytes not UTF-8 replaced, other bad lines skipped."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return
+    for line in data.decode("utf-8", "replace").split("\n"):
+        try:
+            yield json.loads(line, strict=False)
+        except ValueError:
+            pass
 
 
 class TurnDir(Generic[P]):
