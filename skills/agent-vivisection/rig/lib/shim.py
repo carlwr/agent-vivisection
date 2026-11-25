@@ -638,8 +638,11 @@ class Child:
     def __init__(self, real: str, argv: list[str], stdin: int | None,
                  stdout: int | None, stderr: int | None):
         self.held: list[int] | None = []  # None once the CLI runs
-        ignored = {sig for sig in FORWARDED
+        ignored = {sig for sig in (*FORWARDED, signal.SIGCHLD)
                    if signal.getsignal(sig) is signal.SIG_IGN}
+        # SIGCHLD ignored, the kernel would reap the CLI, its status lost:
+        # the shim's at its default — the CLI's, ignored still
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         for sig in FORWARDED:
             signal.signal(sig, self.forward)
         try:
