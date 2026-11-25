@@ -241,7 +241,8 @@ Per turn: `trace.jsonl` (CLI) and `mcp-trace.jsonl` (MCP). Their contract, for a
   - `stdout`, `stderr`
   - `merged` in their place: one stream for the AUT (`2>&1`, or its runner's shell) — both, not told apart
   - `unfinished`: ran, its end unrecorded — count it as run; no streams, no `exit`
-- bodies (`stdin`/`stdout`/`stderr`/`merged`) and `parent_cmd` are whole — a body past a cap far beyond any context is cut, flagged `truncated` — bound what reaches context
+- bodies (`stdout`/`stderr`/`merged`) and `parent_cmd` are whole — a body past a cap far beyond any context is cut, flagged `truncated` — bound what reaches context
+- what a CLI read on stdin: not recorded — `stdin_kind` says what stdin was (a file's path: `stdin_path`); what a pipe carried: its pipeline, in `parent_cmd`
 - `jq -r` un-escapes: raw control bytes / ANSI reach the consumer — strip before a terminal or grep (`tr -d '\000-\010\013-\037'`)
 
 `scripts/summarize.py SESSION...`: one JSONL record per turn (`--sessions`: per session) — identity, usage, faults, trace-derived signals; fields: its header. Aggregate across turns from there; check `faults` before counting a turn.

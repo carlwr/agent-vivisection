@@ -22,7 +22,8 @@ from typing import (
 )
 
 Output = Literal["stdout", "stderr", "merged"]  # a record's, by shape
-Stream = Literal["stdin"] | Output
+StdinKind = Literal["closed", "tty", "null", "chardev", "pipe", "socket",
+                    "file", "dir", "other"]
 # an MCP message's direction: client to server, back
 Direction = Literal["c2s", "s2c"]
 C2S: Final = "c2s"
@@ -39,7 +40,14 @@ class Caller(TypedDict):
     parent_cmd: str
 
 
-class Started(Caller):
+class Stdin(TypedDict):
+    """A CLI's stdin, as it starts."""
+
+    stdin_kind: StdinKind
+    stdin_path: NotRequired[str]
+
+
+class Started(Caller, Stdin):
     """A CLI invocation as it starts."""
 
     ts: float
@@ -48,10 +56,9 @@ class Started(Caller):
 class Ended(Started):
     """A CLI invocation recorded to its end: Separate or Merged."""
 
-    stdin: str
     exit: int
     refused: NotRequired[Literal[True]]
-    truncated: NotRequired[list[Stream]]
+    truncated: NotRequired[list[Output]]
 
 
 class Separate(Ended):

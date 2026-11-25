@@ -145,9 +145,9 @@ def main(tmp):
     check(t.trace[0]["argv"] == ["tool", "0", "one"]
           and "tool 0 one" in t.trace[0]["parent_cmd"], "argv, parent_cmd")
     piped = t.trace[1]
-    check(piped.get("stdin") == "in\n"
+    check(piped["stdin_kind"] == "pipe"
           and piped.get("stdout") == "3 two\nin\n" and piped.get("exit") == 3,
-          "stdin captured, exit code passed through")
+          "stdin's kind recorded, exit code passed through")
     check(t.trace[3].get("exit") == 127 and "budget exhausted" in t.final,
           "refusal reaches the AUT")
     calls = tracelog.tool_calls(messages(t.dir.mcp_trace))
@@ -254,10 +254,12 @@ def image_tools(tmp, base, turn):
     """, "--max-invocations", "1")
     b64 = [x for x in t.trace if x["argv"][0] == "base64"]
     check(len(b64) == 1 and b64[0]["argv"] == ["base64"]
-          and b64[0]["stdin"] == "hi" and b64[0]["stdout"] == "aGk=\n"
+          and b64[0]["stdin_kind"] == "pipe" and b64[0]["stdout"] == "aGk=\n"
           and "aGk=" in t.final, "image tool traced in place, I/O intact")
-    check("stdin: character special file" in t.final,
-          "a /dev/null stdin reaches the CLI as is, not as a pipe")
+    null = [x for x in t.trace if x["argv"][0] == "stat"]
+    check("stdin: character special file" in t.final
+          and [x["stdin_kind"] for x in null] == ["null"],
+          "a /dev/null stdin reaches the CLI as is, recorded as such")
     check("/usr/local/bin/base64" in t.final and "plain-0451" in t.final
           and not t.stats["redacted"],
           "image tool's wrapper first on PATH; plain setting not redacted")
@@ -351,13 +353,14 @@ def shim_fidelity(tmp, base, turn):
         by.setdefault(x["argv"][0], []).append(x)
     check(out.get("loop") == "a\nb\nc\n" and len(by.get("stat", [])) >= 3,
           "stdin: a `while read` loop around the CLI keeps its lines")
-    check(out.get("slow") == "0\nlate\n"
-          and any(x["stdin"] == "late\n" for x in by.get("tool", [])),
-          "stdin: a slow producer's data reaches the CLI, and the record")
+    check(out.get("slow") == "0\nlate\n",
+          "stdin: a slow producer's data reaches the CLI")
     check(out.get("partial") == "abc|\ndef\n"
-          and any(x["argv"] == ["head", "-c", "3"] and x["stdin"] == "abc"
+          and any(x["argv"] == ["head", "-c", "3"]
+                  and x["stdin_kind"] == "file"
+                  and x.get("stdin_path", "").endswith("/in.txt")
                   for x in by.get("head", [])),
-          "stdin: a partial reader leaves the rest; records what it read")
+          "stdin: a partial reader leaves the rest; the file recorded")
     check(out.get("sigpipe") == "y\n141 0\n",
           "SIGPIPE: `yes | head -n 1` ends, yes killed by it")
     check(out.get("signal") == "143\n0\n"
@@ -374,7 +377,9 @@ def shim_fidelity(tmp, base, turn):
     check(closed.startswith("1\n") and "Traceback" not in closed,
           "a closed stdout: closed for the CLI too")
     check(out.get("dirin") == "directory\n0\n"
-          and any(x["argv"][-1] == "/dev/stdin" for x in by.get("stat", [])),
+          and any(x["argv"][-1] == "/dev/stdin" and x["stdin_kind"] == "dir"
+                  and x.get("stdin_path") == "/"
+                  for x in by.get("stat", [])),
           "a directory as stdin: the CLI's, the call traced")
     t = turn(s, r"""
         print(sh("setsid sleep 30 </dev/null >/dev/null 2>&1 & echo ok"))

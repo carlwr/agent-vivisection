@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Trace shim: runs a noninteractive CLI in its caller's place, streams its
-I/O through, and appends one JSONL record per invocation to a trace.
+"""Trace shim: runs a noninteractive CLI in its caller's place — its stdin
+the caller's, its output streamed through — and appends one JSONL record
+per invocation to a trace.
 
 Install as a symlink under the CLI's name, or exec from a wrapper that sets
 VIVI_NAME.
@@ -22,9 +23,6 @@ death by a signal, signals it ignores — but for:
   past the pipe (ENOSPC: a full disk, /dev/full; ECONNRESET: a socket's
   reader gone, bytes unread) is not the CLI's — its writes succeed, and
   once the shim's fail, its next ones get SIGPIPE
-- stdin, a pipe or socket: a pipe, fed as the CLI reads (PipeStdin); read
-  by another process at the same time, both may get the same bytes, and
-  miss others
 - signals sent to the shim: forwarded (Child); sent to its process group,
   they reach the CLI twice — a CLI that counts them (a second Ctrl-C:
   quit at once) counts two
@@ -33,7 +31,7 @@ death by a signal, signals it ignores — but for:
 - SIGPIPE and SIGXFSZ: at their defaults, a caller's ignoring them lost
   (Python's subprocess resets them)
 - children it leaves holding stdout or stderr: passed through after its
-  exit, unrecorded (handoff); reading its stdin: they get EOF
+  exit, unrecorded (handoff)
 - a script: the kernel hands its interpreter the real path, its $0
 - a signal during the shim's own startup, before it can forward one: kills
   it before the CLI runs, untraced — a SIGINT during Python's own may end
@@ -48,20 +46,17 @@ import signal
 if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
-import ctypes
 import errno
 import fcntl
 import os
 import resource
 import select
-import socket
 import stat
 import subprocess
 import sys
-import termios
 import time
 from collections.abc import Callable, Collection, Iterable
-from typing import Any, NamedTuple, NoReturn, Protocol, cast
+from typing import Any, NamedTuple, NoReturn, cast
 
 import proc
 import tracelog
@@ -81,10 +76,12 @@ FORWARDED = sorted(signal.valid_signals() - {
 # once the CLI exits, what its children write is recorded until they idle
 # this long, or this long in all
 QUIET_S, DRAIN_S = 0.1, 2.0
-# Linux-only, absent elsewhere: getattr keeps the shim importable there
-F_GETPIPE_SZ = getattr(fcntl, "F_GETPIPE_SZ", None)
+POLL_S = 0.01  # the CLI's exit, polled for lacking a pidfd
+# absent elsewhere — pidfds: Linux's; F_GETPATH: macOS's — getattr keeps the
+# shim importable
 PIDFD_OPEN = getattr(os, "pidfd_open", None)
 PIDFD_SEND = getattr(signal, "pidfd_send_signal", None)
+F_GETPATH = getattr(fcntl, "F_GETPATH", None)
 
 
 # --- the record's fields ---
@@ -135,7 +132,6 @@ class Ran(NamedTuple):
     """An invocation's outcome."""
 
     status: int  # the CLI's exit status; negative: killed by that signal
-    stdin: Kept  # what it read
     outputs: dict[tracelog.Output, Kept]  # what it wrote (Outputs.kept)
     refused: bool = False  # past the budget: not run
 
@@ -147,12 +143,55 @@ def caller_of(argv: list[str]) -> tracelog.Caller:
             "pid": os.getpid(), "ppid": ppid, "parent_cmd": parent_cmd(ppid)}
 
 
-def invocation(caller: tracelog.Caller, ts: float,
+def stdin_of() -> tracelog.Stdin:
+    """fd 0's kind, by fstat — never a read: the CLI's to read; a file's or
+    directory's path, best-effort."""
+    try:
+        st = os.fstat(0)
+    except OSError:
+        return {"stdin_kind": "closed"}
+    kind = kind_of(st.st_mode)
+    if kind == "chardev":
+        if os.isatty(0):
+            kind = "tty"
+        elif st.st_rdev == os.stat(os.devnull).st_rdev:
+            kind = "null"
+    stdin: tracelog.Stdin = {"stdin_kind": kind}
+    if kind in ("file", "dir") and (path := fd_path(0)):
+        stdin["stdin_path"] = path
+    return stdin
+
+
+def kind_of(mode: int) -> tracelog.StdinKind:
+    for test, kind in KINDS:
+        if test(mode):
+            return kind
+    return "other"
+
+
+KINDS: list[tuple[Callable[[int], bool], tracelog.StdinKind]] = [
+    (stat.S_ISFIFO, "pipe"), (stat.S_ISSOCK, "socket"), (stat.S_ISREG, "file"),
+    (stat.S_ISDIR, "dir"), (stat.S_ISCHR, "chardev")]
+
+
+def fd_path(fd: int) -> str | None:
+    try:
+        if F_GETPATH is None:
+            path = os.readlink(f"/proc/self/fd/{fd}")
+        else:
+            path = fcntl.fcntl(fd, F_GETPATH, bytes(1024)).rstrip(b"\0")
+            path = os.fsdecode(path)
+    except OSError:
+        return None
+    return clean(path)
+
+
+def invocation(started: tracelog.Started,
                ran: Ran) -> tracelog.Separate | tracelog.Merged:
     """The record: Separate or Merged, as `ran.outputs`' streams."""
-    streams: dict[tracelog.Stream, Kept] = {"stdin": ran.stdin, **ran.outputs}
+    streams = ran.outputs
     record: dict[str, Any] = {
-        "ts": ts, **caller, **{k: v.text() for k, v in streams.items()},
+        **started, **{k: v.text() for k, v in streams.items()},
         "exit": tracelog.shell_status(ran.status)}
     if ran.refused:
         record["refused"] = True
@@ -208,31 +247,6 @@ def emit(fd: int, data: bytes) -> bool:
     return True
 
 
-def read_exactly(read: Callable[[int], bytes], n: int) -> bytes:
-    """n bytes from `read(n)`, fewer at EOF."""
-    got = bytearray()
-    while len(got) < n:
-        data = read(n - len(got))
-        if not data:
-            break
-        got += data
-    return bytes(got)
-
-
-def fionread(fd: int) -> int:
-    """Bytes waiting in a pipe."""
-    buf = bytearray(4)
-    fcntl.ioctl(fd, termios.FIONREAD, buf)
-    return int.from_bytes(buf, sys.byteorder)
-
-
-def pipe_size(fd: int) -> int:
-    try:
-        return fcntl.fcntl(fd, F_GETPIPE_SZ) if F_GETPIPE_SZ else 4096
-    except OSError:
-        return 4096
-
-
 def open_fds() -> Iterable[int]:
     try:
         return [int(fd) for fd in os.listdir("/proc/self/fd")]
@@ -270,227 +284,6 @@ def pumping(outputs: Iterable["Output"]) -> Poller:
         if o.open:
             poller.watch(o.r, o.pump)
     return poller
-
-
-# --- stdin: as the CLI gets it, and what it read of it ---
-
-class Stdin(Protocol):
-    """fd 0's handling, by its kind (stdin_of)."""
-
-    @property
-    def child_fd(self) -> int | None:
-        """The CLI's fd 0; None: the shim's own."""
-        ...
-
-    def sync(self) -> None:
-        """Take from fd 0 what the CLI has read so far."""
-        ...
-
-    def pending(self) -> bool:
-        """Whether the CLI's pipe holds bytes it has yet to read: its reads,
-        unseen by poll, are polled for."""
-        ...
-
-    def wants_data(self) -> bool:
-        """Whether to feed() once fd 0 is readable."""
-        ...
-
-    def feed(self) -> None: ...
-
-    def close(self) -> Kept:
-        """Once the CLI has exited: what it read."""
-        ...
-
-
-class Inherited:
-    """fd 0 as is — a TTY, /dev/null, closed: nothing to record."""
-
-    child_fd = None
-
-    def sync(self) -> None:
-        pass
-
-    def pending(self) -> bool:
-        return False
-
-    def wants_data(self) -> bool:
-        return False
-
-    def feed(self) -> None:
-        pass
-
-    def close(self) -> Kept:
-        return Kept()
-
-
-class FileStdin(Inherited):
-    """A file, inherited — its offset shared with the CLI: what the CLI read
-    lies between the offset at its start and at its exit."""
-
-    def __init__(self, start: int):
-        self.start = start
-
-    def close(self) -> Kept:
-        kept = Kept()
-        try:
-            n = os.lseek(0, 0, os.SEEK_CUR) - self.start
-            if n > 0:
-                kept.add(os.pread(0, min(n, KEEP + 1), self.start))
-        except OSError:
-            pass
-        return kept
-
-
-class PipeStdin:
-    """A pipe or socket: the CLI gets a pipe of its own, fed a chunk of what
-    fd 0 holds at a time — peeked, so it stays in fd 0 until the CLI has
-    read it, then taken. The rest stays for the next reader, e.g. a
-    `while read` loop around the CLI."""
-
-    def __init__(self, source: "Source"):
-        self.source = source
-        self.child_fd, self.w = os.pipe()
-        self.room = pipe_size(self.w)
-        self.fed = 0  # bytes in the CLI's pipe, unread
-        self.eof = False
-        self.kept = Kept()
-
-    def sync(self) -> None:
-        if self.fed:
-            left = fionread(self.child_fd)
-            self.kept.add(self.source.take(self.fed - left))
-            self.fed = left
-
-    def pending(self) -> bool:
-        return self.fed > 0
-
-    def wants_data(self) -> bool:
-        """fd 0's next chunk: once the CLI has read all of the last."""
-        return not self.eof and self.fed == 0
-
-    def feed(self) -> None:
-        """fd 0 is readable: its next chunk into the CLI's pipe."""
-        try:
-            self.fed = self.source.peek(self.w, self.room)
-        except BlockingIOError:
-            return
-        except OSError:  # unreadable after all: as at EOF
-            self.fed = 0
-        if self.fed == 0:
-            self.eof = True
-            os.close(self.w)  # the CLI's EOF
-
-    def close(self) -> Kept:
-        self.sync()
-        if not self.eof:
-            os.close(self.w)
-        # what the CLI left unread, dropped: a child it left reading its
-        # stdin gets EOF, not bytes the next reader gets too
-        while os.read(self.child_fd, CHUNK):
-            pass
-        os.close(self.child_fd)
-        return self.kept
-
-
-class Source(Protocol):
-    """fd 0's data, for PipeStdin."""
-
-    def peek(self, w: int, n: int) -> int:
-        """Up to n bytes of what fd 0 holds, copied into w; how many — 0:
-        EOF. BlockingIOError: none yet."""
-        ...
-
-    def take(self, n: int) -> bytes:
-        """The next n bytes, consumed: the CLI has read them. Never waits:
-        fewer if another reader of fd 0 took some."""
-        ...
-
-
-Tee = Callable[[int, int, int], int]
-
-
-class TeeSource:
-    """A pipe, peeked by tee(2): a copy, fd 0 left as is."""
-
-    def __init__(self, tee: Tee):
-        self.tee = tee
-
-    def peek(self, w: int, n: int) -> int:
-        return self.tee(0, w, n)
-
-    def take(self, n: int) -> bytes:
-        return read_exactly(lambda k: os.read(0, min(k, fionread(0))), n)
-
-
-class SockSource:
-    """A socket, peeked by MSG_PEEK."""
-
-    def __init__(self, sock: socket.socket):
-        self.sock = sock
-
-    def peek(self, w: int, n: int) -> int:
-        data = self.sock.recv(n, socket.MSG_PEEK | socket.MSG_DONTWAIT)
-        emit(w, data)  # fits: the pipe is empty, n its size
-        return len(data)
-
-    def take(self, n: int) -> bytes:
-        def recv(k: int) -> bytes:
-            try:
-                return self.sock.recv(k, socket.MSG_DONTWAIT)
-            except BlockingIOError:
-                return b""
-        return read_exactly(recv, n)
-
-
-class ReadSource:
-    """No way to peek: read — a chunk the CLI did not read all of, consumed
-    all the same."""
-
-    def __init__(self):
-        self.held = bytearray()  # read, not yet read by the CLI
-
-    def peek(self, w: int, n: int) -> int:
-        data = os.read(0, n)
-        self.held += data
-        emit(w, data)
-        return len(data)
-
-    def take(self, n: int) -> bytes:
-        data = bytes(self.held[:n])
-        del self.held[:n]
-        return data
-
-
-def tee_func() -> Tee | None:
-    """tee(2), non-blocking; None where libc lacks it."""
-    f = proc.libc("tee", ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int,
-                  ctypes.c_size_t, ctypes.c_uint)
-    return None if f is None \
-        else lambda src, dst, n: f(src, dst, n, 2)  # SPLICE_F_NONBLOCK
-
-
-def stdin_of() -> Stdin:
-    """fd 0's handling, by its kind; one not open for reading, as is: the
-    CLI's reads fail, as they would."""
-    if fcntl.fcntl(0, fcntl.F_GETFL) & os.O_ACCMODE == os.O_WRONLY:
-        return Inherited()
-    mode = os.fstat(0).st_mode
-    if stat.S_ISREG(mode):
-        try:
-            return FileStdin(os.lseek(0, 0, os.SEEK_CUR))
-        except OSError:
-            return Inherited()
-    if stat.S_ISFIFO(mode):
-        tee = tee_func()
-        return PipeStdin(TeeSource(tee) if tee else ReadSource())
-    if stat.S_ISSOCK(mode):
-        fd = os.dup(0)
-        try:
-            return PipeStdin(SockSource(socket.socket(fileno=fd)))
-        except OSError:  # a kind Python can't wrap
-            os.close(fd)
-            return PipeStdin(ReadSource())
-    return Inherited()
 
 
 # --- stdout, stderr ---
@@ -636,8 +429,8 @@ class Child:
     ignores reaches it ignored, as without the shim — unless it handles
     it."""
 
-    def __init__(self, real: str, argv: list[str], stdin: int | None,
-                 stdout: int | None, stderr: int | None):
+    def __init__(self, real: str, argv: list[str], stdout: int | None,
+                 stderr: int | None):
         self.held: list[int] | None = []  # None once the CLI runs
         ignored = {sig for sig in (*FORWARDED, signal.SIGCHLD)
                    if signal.getsignal(sig) is signal.SIG_IGN}
@@ -649,7 +442,7 @@ class Child:
         try:
             # close_fds off: the caller's fds reach the CLI, e.g. a `<(...)`;
             # the shim's own are close-on-exec
-            self.p = subprocess.Popen(argv, executable=real, stdin=stdin,
+            self.p = subprocess.Popen(argv, executable=real,
                                       stdout=stdout, stderr=stderr,
                                       env=environ(), close_fds=False,
                                       preexec_fn=handed(ignored))
@@ -696,46 +489,20 @@ class Child:
         return self.p.returncode
 
 
-class Backoff:
-    """Poll intervals, doubling from fast to a ceiling."""
-
-    def __init__(self, first: float = 0.001, most: float = 0.05):
-        self.first, self.most = first, most
-        self.reset()
-
-    def reset(self) -> None:
-        self.next_s = self.first
-
-    def next(self) -> float:
-        s, self.next_s = self.next_s, min(self.next_s * 2, self.most)
-        return s
-
-
-def run(real: str, argv: list[str], stdin: Stdin,
-        shut: Collection[int]) -> Ran:
-    """Run the CLI, I/O streamed through until it exits. `shut`: std fds
-    closed — the CLI's too, nothing recorded."""
+def run(real: str, argv: list[str], shut: Collection[int]) -> Ran:
+    """Run the CLI, its output streamed through until it exits. `shut`: std
+    fds closed — the CLI's too, nothing recorded."""
     outputs = Outputs(shut)
     try:
-        child = Child(real, argv, stdin.child_fd, outputs.child_fd(1),
-                      outputs.child_fd(2))
+        child = Child(real, argv, outputs.child_fd(1), outputs.child_fd(2))
     finally:
         for o in outputs.all:
             o.started()
-    # polled, not signalled: the CLI's reads of its stdin pipe; its exit,
-    # lacking a pidfd
-    backoff = Backoff()
     while not child.exited():
-        stdin.sync()
         poller = pumping(outputs.all)
         if child.pidfd is not None:
             poller.watch(child.pidfd)
-        if stdin.wants_data():
-            poller.watch(0, stdin.feed)
-            backoff.reset()
-        polled = stdin.pending() or child.pidfd is None
-        poller.wait(backoff.next() if polled else None)
-    stdin_kept = stdin.close()
+        poller.wait(None if child.pidfd is not None else POLL_S)
 
     end = time.monotonic() + DRAIN_S
     while time.monotonic() < end:
@@ -743,25 +510,24 @@ def run(real: str, argv: list[str], stdin: Stdin,
         if not (poller.handlers and poller.wait(QUIET_S)):
             break
     handoff(outputs.all)
-    return Ran(child.status, stdin_kept, outputs.kept())
+    return Ran(child.status, outputs.kept())
 
 
-def attempt(real: str, argv: list[str], stdin: Stdin,
-            shut: Collection[int]) -> Ran:
+def attempt(real: str, argv: list[str], shut: Collection[int]) -> Ran:
     """run(); a CLI that could not start: as its shell would say."""
     try:
-        return run(real, argv, stdin, shut)
+        return run(real, argv, shut)
     except NotRun as e:
         msg = f"{argv[0]}: {e.why}\n".encode()
         emit(2, msg)
-        return Ran(e.status, stdin.close(), told(msg))
+        return Ran(e.status, told(msg))
 
 
 def refusal(name: str, cap: int) -> Ran:
     """Past the budget: not run, the caller told."""
     msg = f"{name}: {tracelog.exhausted(cap)}\n".encode()
     emit(2, msg)
-    return Ran(NOT_FOUND, Kept(), told(msg), refused=True)
+    return Ran(NOT_FOUND, told(msg), refused=True)
 
 
 def die_by(sig: int) -> NoReturn:
@@ -782,6 +548,7 @@ def die_by(sig: int) -> NoReturn:
 def main() -> int:
     env = os.environ
     stdin_back(env.get("VIVI_STDIN_FD"))
+    stdin = stdin_of()  # before hold(): a closed fd 0 held is /dev/null
     shut = [fd for fd in (0, 1, 2) if is_closed(fd)]
     hold(shut)
     name = env.get("VIVI_NAME") or os.path.basename(sys.argv[0])
@@ -791,13 +558,13 @@ def main() -> int:
     caller = caller_of(argv)
     note = None
     if tracelog.reserve(trace, name, cap):
-        stdin = stdin_of()  # a closed fd 0, held: inherited, still closed
-        ts = time.time()
-        note = tracelog.underway(trace, {**caller, "ts": ts})
-        ran = attempt(real, argv, stdin, shut)
+        started: tracelog.Started = {"ts": time.time(), **caller, **stdin}
+        note = tracelog.underway(trace, started)
+        ran = attempt(real, argv, shut)
     else:
-        ts, ran = time.time(), refusal(name, cap)
-    tracelog.append(trace, invocation(caller, ts, ran))
+        started = {"ts": time.time(), **caller, **stdin}
+        ran = refusal(name, cap)
+    tracelog.append(trace, invocation(started, ran))
     if note:
         note.unlink()
     if ran.status < 0:

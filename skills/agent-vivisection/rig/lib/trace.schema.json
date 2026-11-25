@@ -9,7 +9,8 @@
     "cwd",
     "pid",
     "ppid",
-    "parent_cmd"
+    "parent_cmd",
+    "stdin_kind"
   ],
   "additionalProperties": false,
   "properties": {
@@ -39,9 +40,13 @@
       "type": "string",
       "description": "The caller's command line, best-effort. When the caller is `bash -c '<line>'` / `zsh -c '<line>'` (typical for agent shell tools), it holds the AUT's pipeline and redirects, often after a long setup prelude: read its tail. A lone or last command of the line, the shell may exec in place (bash 5.2 does): its caller is then the shell's — the agent harness. Unbounded; empty when unknown."
     },
-    "stdin": {
+    "stdin_kind": {
+      "enum": ["closed", "tty", "null", "chardev", "pipe", "socket", "file", "dir", "other"],
+      "description": "What the CLI's stdin was as it started: closed; a TTY; /dev/null; another character device; a pipe, a socket (what an agent's shell tool may hand its commands); a file; a directory. The CLI reads it itself, unrecorded: parent_cmd shows where a pipe's data came from."
+    },
+    "stdin_path": {
       "type": "string",
-      "description": "What the CLI read of its stdin, a pipe or socket; of a file, from its offset at the CLI's start to the one at its exit — all of it for a CLI that seeks to the end (`tail`). Invalid UTF-8 replaced. Empty for a TTY, /dev/null, a closed stdin."
+      "description": "Of a file or directory stdin: its path, best-effort — absent when unknown. Invalid UTF-8 replaced."
     },
     "stdout": {
       "type": "string",
@@ -69,7 +74,7 @@
     },
     "truncated": {
       "type": "array",
-      "items": { "enum": ["stdin", "stdout", "stderr", "merged"] },
+      "items": { "enum": ["stdout", "stderr", "merged"] },
       "minItems": 1,
       "description": "Present when a stream passed the shim's keep limit (shim.py KEEP): the field holds its start; the CLI and its reader got all of it."
     }
@@ -77,19 +82,19 @@
   "oneOf": [
     {
       "title": "separate",
-      "required": ["stdin", "stdout", "stderr", "exit"],
+      "required": ["stdout", "stderr", "exit"],
       "properties": { "merged": false, "unfinished": false }
     },
     {
       "title": "merged",
-      "required": ["stdin", "merged", "exit"],
+      "required": ["merged", "exit"],
       "properties": { "stdout": false, "stderr": false, "unfinished": false }
     },
     {
       "title": "unfinished",
       "required": ["unfinished"],
       "properties": {
-        "stdin": false, "stdout": false, "stderr": false, "merged": false,
+        "stdout": false, "stderr": false, "merged": false,
         "exit": false, "refused": false, "truncated": false
       }
     }

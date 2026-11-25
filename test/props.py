@@ -26,7 +26,7 @@ import traceback
 from fractions import Fraction
 from math import comb, isclose
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -216,23 +216,25 @@ def session_round_trip(session: Session):
 finite = st.floats(0, 2e9)
 started = {"ts": finite, "argv": st.lists(plain, min_size=1, max_size=3),
            "cwd": plain, "pid": st.integers(0, 1 << 22),
-           "ppid": st.integers(0, 1 << 22), "parent_cmd": plain}
+           "ppid": st.integers(0, 1 << 22), "parent_cmd": plain,
+           "stdin_kind": st.sampled_from(get_args(tracelog.StdinKind))}
+stdin_path = {"stdin_path": plain}
 
 
 def ended(*outputs: str) -> st.SearchStrategy:
     """Records of an invocation recorded to its end, with these outputs."""
-    streams = ["stdin", *outputs]
     return st.fixed_dictionaries(
-        {**started, **dict.fromkeys(streams, plain),
+        {**started, **dict.fromkeys(outputs, plain),
          "exit": st.integers(0, 255)},
-        optional={"refused": st.just(True),
-                  "truncated": st.lists(st.sampled_from(streams),
+        optional={**stdin_path, "refused": st.just(True),
+                  "truncated": st.lists(st.sampled_from(outputs),
                                         min_size=1, max_size=3)})
 
 
 invocation_records = (  # trace.schema.json's shapes
     ended("stdout", "stderr") | ended("merged")
-    | st.fixed_dictionaries({**started, "unfinished": st.just(True)}))
+    | st.fixed_dictionaries({**started, "unfinished": st.just(True)},
+                            optional=stdin_path))
 # JSON-RPC as an odd client or server may send it: any shape where a field
 # is read
 odd_rpc = st.fixed_dictionaries({}, optional={

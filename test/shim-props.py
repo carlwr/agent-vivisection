@@ -7,7 +7,8 @@ A CLI run through the shim, as its caller sees it: the stdin it read and
 the rest left for the next reader — a pipe, socket, file, /dev/null, closed
 — fed at any pace; its output, argv, exit status or death by a signal;
 signals sent to the shim, at any point; a CLI that can't start. And the
-run's record, of all that, cut at the keep limit.
+run's record: its stdin's kind, its output cut at the keep limit, its
+end.
 
 Differential: a scenario run direct and through the shim, all the caller
 and the CLI can observe compared — any difference one the shim's docstring
@@ -85,7 +86,10 @@ sys.exit(arg)
 """
 STDIN = ["pipe", "socket", "file", "devnull", "closed", "wronly"]
 # a record's stream fields, of any shape
-STREAMS = ("stdin", "stdout", "stderr", "merged")
+STREAMS = ("stdout", "stderr", "merged")
+# the record's stdin_kind, by STDIN's kind
+STDIN_KIND = {"pipe": "pipe", "socket": "socket", "file": "file",
+              "devnull": "null", "closed": "closed", "wronly": "pipe"}
 # fatal by default — the shim, too, dies by them
 FATAL = [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGILL,
          signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGKILL,
@@ -315,11 +319,14 @@ def invocation(plan: Plan):
         f"status: {p.returncode}"
     assert len(records) == 1, f"records: {show(records)}"
     [r] = records
-    streams = ({"stdin": got, "merged": out} if plan.merged
-               else {"stdin": got, "stdout": out, "stderr": err})
+    streams = ({"merged": out} if plan.merged
+               else {"stdout": out, "stderr": err})
     text = {k: v.decode("utf-8", "replace") for k, v in streams.items()}
     assert {k: v for k, v in r.items() if k in STREAMS} == text, \
         f"record: {show(r)}"
+    assert r["stdin_kind"] == STDIN_KIND[plan.stdin] and r.get(
+        "stdin_path") == (str(tmp / "stdin") if plan.stdin == "file"
+                          else None), f"record: {show(r)}"
     assert "exit" in r, f"record: {show(r)}"
     assert r["argv"] == ["cli", *(a.decode("utf-8", "replace")
                                   for a in plan.args)], f"record: {show(r)}"
@@ -509,19 +516,20 @@ def keep_limit(chunks: list[bytes], keep: int):
     listed `truncated`."""
     kept, shim.KEEP = shim.KEEP, keep
     try:
-        stdin = shim.Kept()
+        stdout = shim.Kept()
         for chunk in chunks:
-            stdin.add(chunk)
-        ran = shim.Ran(0, stdin, {"stdout": shim.Kept(),
-                                  "stderr": shim.Kept()})
-        caller: tracelog.Caller = {"argv": ["cli"], "cwd": "/", "pid": 1,
-                                   "ppid": 0, "parent_cmd": ""}
-        r = shim.invocation(caller, 0.0, ran)
+            stdout.add(chunk)
+        ran = shim.Ran(0, {"stdout": stdout, "stderr": shim.Kept()})
+        started: tracelog.Started = {
+            "ts": 0.0, "argv": ["cli"], "cwd": "/", "pid": 1, "ppid": 0,
+            "parent_cmd": "", "stdin_kind": "null"}
+        r = shim.invocation(started, ran)
     finally:
         shim.KEEP = kept
     whole = b"".join(chunks)
-    assert r["stdin"] == whole[:keep].decode("utf-8", "replace"), show(r)
-    assert r.get("truncated", []) == (["stdin"] if len(whole) > keep
+    assert "stdout" in r \
+        and r["stdout"] == whole[:keep].decode("utf-8", "replace"), show(r)
+    assert r.get("truncated", []) == (["stdout"] if len(whole) > keep
                                       else []), show(r)
 
 
@@ -784,8 +792,6 @@ DEVIATIONS = [
               lambda sc, d, s: s is False),
     Deviation("stdout and stderr",
               ("status", "out.", "stdin.rest", "cli.read"), write_error),
-    Deviation("stdin, a pipe or socket", ("cli.kind.0",),
-              lambda sc, d, s: sc.plan.stdin == "socket" and s == "p"),
     Deviation("SIGPIPE and SIGXFSZ", ("cli.sigign",), lost_ignores),
     Deviation("SIGPIPE and SIGXFSZ", ("status", "out.2"),
               lambda sc, d, s: sc.cli == "yes"

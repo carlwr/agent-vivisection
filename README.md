@@ -131,7 +131,7 @@ All AUT uses of `mycli` will be traced[^tracing]. Example of an excerpt:
   "pid":        32,
   "ppid":       30,
   "parent_cmd": "/bin/bash -c mycli list --all | head -20",
-  "stdin":      "",
+  "stdin_kind": "pipe",
   "stdout":     "alpha\nbeta\n",
   "stderr":     "",
   "exit":       0
