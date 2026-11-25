@@ -1,6 +1,6 @@
 # Development
 
-Python, stdlib only at runtime; dev: `pyproject.toml`'s dev group.
+Python, stdlib only at runtime; dev: `pyproject.toml`'s dev group. The trace shim: C (`skills/agent-vivisection/rig/shim.c`).
 
 Every Python file ends in `.py`, executables too: `.editorconfig`, ruff and pyright select by extension.
 
@@ -16,12 +16,13 @@ On PATH:
 
 - uv
 - ruff, pyright — any recent version
+- cc — for `dev/check`, `test/props.py` (skipped without)
 - docker — for `test/run.py`, `test/props.py`
 
 ## Run checks and tests
 
 ```sh
-dev/check                  # ruff + pyright, all Python files
+dev/check                  # ruff + pyright, all Python files; the shim's C
 uv run test/adapters.py    # the runner adapters; no docker
 uv run test/run.py         # the rig end to end; docker: the rig's image
 uv run test/props.py       # properties (Hypothesis); docker: the rig's image
@@ -39,6 +40,12 @@ uv run test/props.py       # properties (Hypothesis); docker: the rig's image
   - Don't Repeat Yourself (DRY) / Single Source of Truth (SSoT)
 - avoid code comments (incl. docstrings), prefer instead to refactor so the code explains itself
 - refactoring out logic to pure, easily testable functions is (sometimes) a win
+
+## C code
+
+- libc only; C11 plus POSIX; Linux and macOS
+- format: clang-format (`.clang-format`)
+- otherwise as Python code, above
 
 ## Skill `.md` files (`./skills/agent-vivisection/**/*.md`)
 

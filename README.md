@@ -148,7 +148,7 @@ Any output from AUTs that is to be executed, e.g. for checks/grading, is done in
 
 ## README by a human
 
-Most or all of [`SKILL.md`] and the Python code is written by LLMs.
+Most or all of [`SKILL.md`] and the Python + C code is written by LLMs.
 
 This README however is written entirely be me, Carl, a human developer: [agents were not allowed](./AGENTS.md) to edit the prose, suggest prose to add or correct grammatical errors. While editing this file, agentic auto-complete has been disabled.
 

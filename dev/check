@@ -1,7 +1,8 @@
 #!/bin/sh
-# Lint and typecheck the repo's Python. Config: pyproject.toml.
+# Lint and typecheck the repo's Python (config: pyproject.toml); build the
+# shim's C on this host, warnings failing.
 #
-# Runs both; exit 1 if either finds something.
+# Runs all; exit 1 if any finds something.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -9,4 +10,8 @@ status=0
 ruff check || status=1
 uv sync --frozen --quiet  # pyright reads uv's venv: the dev group
 pyright || status=1
+tmp=$(mktemp -d)
+uv run --frozen --quiet python skills/agent-vivisection/rig/rig.py shim \
+  --strict "$tmp/shim" || status=1
+rm -rf "$tmp"
 exit $status

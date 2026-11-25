@@ -30,6 +30,7 @@ if sys.version_info < (3, 11):
     sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
              f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
+import rawtrace
 import tracelog
 from runner import TIMED_OUT, WORK, Info, Interrupted, interruptible
 from session import (
@@ -45,6 +46,7 @@ from session import (
 
 IMAGE = os.environ.get("RIG_IMAGE", "aut-rig")
 BASE = f"{IMAGE}:latest"
+BUILDER = f"{IMAGE}-builder:latest"  # image/Dockerfile's builder stage
 CONTAINER_PREFIX = "aut-rig-"
 
 # image labels on a variant: its spec, the build args that made it, the id
@@ -61,6 +63,7 @@ STATE = ROOT / "state"
 OUT = ROOT / "out"  # a dir per turn
 ADAPTER_PID = OUT / "adapter.pid"  # the running turn's adapter, which writes it
 TURN_ENV = STATE / "turn.env"
+TURN = STATE / "turn"  # the shim's config (shim.c)
 MCP_MAP = STATE / "mcp.json"
 PROMPT = STATE / "prompt.txt"
 SYSTEM_PROMPT = STATE / "system-prompt.txt"
@@ -83,6 +86,15 @@ while kill -0 "$pid" 2>/dev/null; do
   i=$((i + 1)); sleep 0.2
 done
 """
+
+SHIM_SOURCE = RIG / "shim.c"
+# built shims, by what made them (shim_binary)
+SHIM_CACHE = Path(os.environ.get("XDG_CACHE_HOME")
+                  or Path.home() / ".cache") / "agent-vivisection"
+# the builder's: source on stdin, the binary on stdout, cc's flags as args
+COMPILE = 'cat >/tmp/s.c && cc "$@" -o /tmp/s /tmp/s.c >&2 && cat /tmp/s'
+SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+            "-static-libasan", "-static-libubsan", "-g", "-O1"]
 
 MCP_CALL = f"""\
 #!/bin/sh
@@ -265,6 +277,75 @@ def flags(flag, values):
 
 def assignments(mapping):
     return [f"{k}={v}" for k, v in mapping.items()]
+
+
+# --- the shim ---
+
+def shim_flags(rig_mode: bool, sanitize: bool = False,
+               strict: bool = False) -> list[str]:
+    """cc's flags for shim.c: rawtrace's layout as defines; rig mode:
+    static, configured by TURN; sanitize: ASan and UBSan; strict: warnings
+    fail — not at `rig start`, its compiler unpinned."""
+    names = ["START", "END", "ARGV", "CWD", "PARENT_CMD", "STDIN_PATH",
+             "COUNT", "EXHAUSTED"]
+    flags = ["-std=c11", "-Wall", "-Wextra", f"-DRT_KEEP={rawtrace.KEEP}",
+             *(f"-DRT_{n}={json.dumps(getattr(rawtrace, n))}" for n in names)]
+    if rig_mode:
+        flags.append(f"-DRIG_TURN={json.dumps(str(TURN))}")
+    if sanitize:
+        flags += SANITIZE
+    else:
+        flags += ["-O2", *(["-static"] if rig_mode else [])]
+    if strict:
+        flags.append("-Werror")
+    return flags
+
+
+def shim_binary(rig_mode: bool = True, sanitize: bool = False,
+                strict: bool = False, source: bytes | None = None) -> bytes:
+    """The shim for the engine, built in the builder image — cached by
+    source, flags and builder: an edit rebuilds it."""
+    source = SHIM_SOURCE.read_bytes() if source is None else source
+    flags = shim_flags(rig_mode, sanitize, strict)
+    builder = inspect("image", BUILDER)
+    if not builder:
+        raise RigError(f"image {BUILDER} missing; run: rig build")
+    key = hashlib.sha256(json.dumps(
+        [hashlib.sha256(source).hexdigest(), flags, builder["Id"]]).encode())
+    cached = SHIM_CACHE / f"shim-{key.hexdigest()}"
+    if cached.is_file():
+        return cached.read_bytes()
+    p = subprocess.run(["docker", "run", "-i", "--rm", "--network", "none",
+                        BUILDER, "sh", "-c", COMPILE, "sh", *flags],
+                       input=source, capture_output=True)
+    if p.returncode:
+        raise RigError("shim.c: "
+                       + p.stderr.decode(errors="replace").strip())
+    SHIM_CACHE.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=SHIM_CACHE, prefix=".shim-")
+    with open(fd, "wb") as f:
+        f.write(p.stdout)
+    os.replace(tmp, cached)
+    return p.stdout
+
+
+def host_shim(out: Path, strict: bool = False) -> None:
+    """The shim for this host, env mode, by its cc ($CC) — put in place
+    whole: macOS kills a signed binary rewritten in place."""
+    fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=f".{out.name}.")
+    os.close(fd)
+    try:
+        cc = shlex.split(os.environ.get("CC") or "cc")
+        p = subprocess.run([*cc, *shim_flags(rig_mode=False, strict=strict),
+                            "-o", tmp, SHIM_SOURCE], capture_output=True,
+                           text=True)
+        if p.returncode:
+            raise RigError(f"shim.c: {p.stderr.strip()}")
+        sys.stderr.write(p.stderr)  # warnings
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, out)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 # --- sessions ---
@@ -741,6 +822,8 @@ def build_base(args):
                        "--variant")
     fresh = ["--no-cache", "--pull"] if args.refresh else []
     print(docker("build", "-q", *fresh, "-t", BASE, RIG / "image"))
+    print(docker("build", "-q", *fresh, "--target", "builder", "-t",
+                 BUILDER, RIG / "image"))
     return 0
 
 
@@ -1009,6 +1092,11 @@ def run(args):
         stop(args)
 
 
+def shim(args):
+    host_shim(args.out.resolve(), args.strict)
+    return 0
+
+
 def gc(args):
     engine()
     out = docker("ps", "-aq", "--filter", f"name=^{CONTAINER_PREFIX}")
@@ -1129,6 +1217,12 @@ def parser():
             [tooling])
     command(gc, "remove all session and exec containers, and session "
                 "networks — e.g. left by crashed callers")
+    shimming = command(shim, "build the shim for this host, by its cc "
+                             "($CC): env mode, e.g. for a subagent "
+                             "(shim.c's header)")
+    shimming.add_argument("out", type=Path, metavar="OUT")
+    shimming.add_argument("--strict", action="store_true",
+                          help="warnings fail")
     return p
 
 

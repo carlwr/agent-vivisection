@@ -4,10 +4,11 @@ records' JSONL round trip, mcp-proxy passing lines through both ways and
 ending as its server does, credential redaction, session.json's round trip,
 transcripts read leniently, traces the AUT wrote to, the egress filter's
 request lines and host rules; the scripts' merge over turns, intervals, sign
-test and tables. In
-the rig's base image: the shim — test/shim-props.py. Needs docker, the base
-image, and uv: it installs the locked Hypothesis for the image's Python —
-from PyPI on a cold cache. About 90 seconds.
+test and tables; the shim's build cache, and its host build (skipped
+without cc). In the rig's base image: the shim — test/shim-props.py. Needs
+docker, the base and builder images, and uv: it installs the locked
+Hypothesis for the image's Python — from PyPI on a cold cache. About 90
+seconds.
 
 Usage: props.py
 """
@@ -19,6 +20,8 @@ import os
 import platform
 import random
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -42,6 +45,7 @@ if sys.version_info < (3, 11):
              f"not {sys.version.split()[0]}")
 sys.path[:0] = [str(LIB), str(RIG)]  # the modules below
 import rawtrace
+import rig
 import tracelog
 from rig import (
     AUT_LIMITS,
@@ -49,9 +53,11 @@ from rig import (
     CONTAINER_PREFIX,
     PY,
     REDACTED,
-    SHIM,
+    SHIM_SOURCE,
+    TURN,
+    host_shim,
     scrub,
-    wrapper,
+    shim_binary,
     write_trace,
 )
 from session import Egress, Session, SessionDir, Tool, TurnDir, jsonl
@@ -611,19 +617,100 @@ def markdown_table(recs: list[dict[str, Any]]):
         assert len(re.findall(r"(?<!\\)\|", line)) == len(recs[0]) + 1, line
 
 
-def shim_env() -> dict[str, str]:
-    """test/shim-props.py's env: the shim's command, and a CLI's wrapper —
-    the real binary and the turn's env where the test puts them."""
-    real, turn_env = PurePosixPath("/tmp/vivi/real/cli"), \
-        PurePosixPath("/tmp/vivi/turn.env")
-    wrapped = {"wrapper": wrapper("cli", real, turn_env), "real": str(real),
-               "turn_env": str(turn_env)}
-    return {"SHIM": json.dumps(SHIM), "WRAPPED": json.dumps(wrapped)}
+def shim_cache():
+    """The shim's build: made once per source and flags, then cached; a
+    source that fails to build: RigError, the compiler's message."""
+    with tempfile.TemporaryDirectory() as d:
+        cache = Path(d)
+        kept, rig.SHIM_CACHE = rig.SHIM_CACHE, cache
+        try:
+            built = shim_binary(rig_mode=False)
+            [entry] = cache.iterdir()
+            made = entry.stat().st_mtime_ns
+            assert shim_binary(rig_mode=False) == built
+            assert list(cache.iterdir()) == [entry] \
+                and entry.stat().st_mtime_ns == made, "rebuilt"
+            try:
+                shim_binary(rig_mode=False,
+                            source=b"int main(void) { return nosuch; }\n")
+                raise AssertionError("a broken source built")
+            except rig.RigError as e:
+                assert "nosuch" in str(e), e
+            assert list(cache.iterdir()) == [entry], "a failed build cached"
+        finally:
+            rig.SHIM_CACHE = kept
+
+
+def host_shim_smoke():
+    """The shim built by the host's cc, env mode, symlinked under a CLI's
+    name: output and status through, a CLI not found, a death by signal
+    re-raised; the records as scripts/assemble.py makes them."""
+    cc = shlex.split(os.environ.get("CC") or "cc")[0]
+    if not shutil.which(cc):
+        print(f"     skip: no {cc}")
+        return
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d).resolve()
+        host_shim(tmp / "shim", strict=True)
+        (tmp / "cli").symlink_to(tmp / "shim")
+        (tmp / "in").write_bytes(b"file\n")
+        trace = tmp / "trace"
+
+        def run(real: str, *args: str, **kw: Any):
+            env = {**os.environ, "VIVI_REAL_BIN": real,
+                   "VIVI_TRACE_DIR": str(trace)}
+            return subprocess.run([tmp / "cli", *args], env=env,
+                                  capture_output=True, timeout=20, **kw)
+        ran = [run("/bin/cat", input=b"hi\n")]
+        with (tmp / "in").open("rb") as f:
+            ran.append(run("/bin/cat", stdin=f))
+        ran.append(run(str(tmp / "missing"), stdin=subprocess.DEVNULL))
+        ran.append(run("/bin/sh", "-c", "kill -TERM $$",
+                       stdin=subprocess.DEVNULL))
+        p = subprocess.run([*HOST_PY, SCRIPTS / "assemble.py", trace],
+                           capture_output=True, timeout=20)
+    missing = "cli: No such file or directory\n"
+    assert [(r.returncode, r.stdout, r.stderr) for r in ran] == [
+        (0, b"hi\n", b""), (0, b"file\n", b""), (127, b"", missing.encode()),
+        (-signal.SIGTERM, b"", b"")], ran
+    assert p.returncode == 0, p.stderr
+    got = [(r["argv"], r["stdin_kind"], r.get("stdin_path"), r["exit"],
+            r["stdout"], r["stderr"])
+           for r in map(json.loads, p.stdout.splitlines())]
+    assert got == [
+        (["cli"], "pipe", None, 0, "hi\n", ""),
+        (["cli"], "file", str(tmp / "in"), 0, "file\n", ""),
+        (["cli"], "null", None, 127, "", missing),
+        (["cli", "-c", "kill -TERM $$"], "null", None, 143, "", "")], got
+
+
+PROPS = PurePosixPath("/opt/props")  # shim_props' stage, in the container
+VIVI = PurePosixPath("/tmp/vivi")  # test/shim-props.py's CLI dir
+# the sanitizers in the shim's builds: its own faults theirs to catch; no
+# leak check at exit — the shim leaves frees to its exit
+ASAN = "detect_leaks=0:handle_segv=0:handle_sigbus=0:handle_sigfpe=0"
+
+
+def shim_env(stage: Path) -> dict[str, str]:
+    """test/shim-props.py's shims, staged for PROPS — both modes, sanitized,
+    warnings failing — with shim.c, its header the deviations; and the
+    test's env: the env mode's command; the rig mode's binary, its config
+    and the real binary where the test puts them."""
+    for name, rig_mode in (("shim-env", False), ("shim-rig", True)):
+        (stage / name).write_bytes(shim_binary(rig_mode, sanitize=True,
+                                               strict=True))
+        (stage / name).chmod(0o755)
+    (stage / "shim.c").write_bytes(SHIM_SOURCE.read_bytes())
+    installed = {"shim": str(PROPS / "shim-rig"), "turn": str(VIVI / "turn"),
+                 "real": str(VIVI / "real/cli")}
+    return {"SHIM": json.dumps([str(PROPS / "shim-env")]),
+            "INSTALLED": json.dumps(installed), "ASAN_OPTIONS": ASAN}
 
 
 def shim_props() -> bool:
-    """test/shim-props.py, run in the base image, Hypothesis copied in —
-    the rig's README too: the wrapper's deviations."""
+    """test/shim-props.py, run in the base image, Hypothesis and the shims
+    copied in — the rig mode's config at its path (TURN), a link to the
+    test's."""
     probe = "import sys; print(*sys.version_info[:2], sep='.')"
     version = subprocess.run(["docker", "run", "--rm", BASE, "python3", "-c",
                               probe], capture_output=True, text=True,
@@ -632,8 +719,10 @@ def shim_props() -> bool:
                               "{{.Architecture}}"], capture_output=True,
                              text=True, check=True).stdout.strip()
     with tempfile.TemporaryDirectory() as d:
-        stage = Path(d)
+        stage, state = Path(d) / "props", Path(d) / "state"
+        stage.mkdir()
         stage.chmod(0o755)  # copied in as is: the image's user reads it
+        state.mkdir()
         reqs = stage / "requirements.txt"
         reqs.write_text(subprocess.run(
             ["uv", "export", "--frozen", "--only-group", "dev",
@@ -643,10 +732,11 @@ def shim_props() -> bool:
                         stage / "site", "--python-platform",
                         f"{machine}-unknown-linux-gnu", "--python-version",
                         version, "-r", reqs], check=True)
-        for src, dst in ((T / "shim-props.py", "shim-props.py"),
-                         (RIG / "README.md", "rig-README.md")):
-            (stage / dst).write_bytes(src.read_bytes())
-        env = [x for k, v in shim_env().items() for x in ("-e", f"{k}={v}")]
+        (stage / "shim-props.py").write_bytes(
+            (T / "shim-props.py").read_bytes())
+        shims = shim_env(stage)
+        (state / TURN.name).symlink_to(json.loads(shims["INSTALLED"])["turn"])
+        env = [x for k, v in shims.items() for x in ("-e", f"{k}={v}")]
         container = f"{CONTAINER_PREFIX}props-{random.randrange(1 << 15)}"
         subprocess.run(
             ["docker", "create", "--init", *AUT_LIMITS, "--network", "none",
@@ -654,7 +744,8 @@ def shim_props() -> bool:
              "/opt/rig/bin/python3", "-E", "-s", "/opt/props/shim-props.py"],
             capture_output=True, check=True)
         try:
-            for src, dst in ((stage, "/opt/props"), (LIB, "/opt/rig/lib")):
+            for src, dst in ((stage, PROPS), (LIB, "/opt/rig/lib"),
+                             (state, TURN.parent)):
                 subprocess.run(["docker", "cp", "-q", f"{src}/.",
                                 f"{container}:{dst}"], check=True)
             return subprocess.run(["docker", "start", "-a",
@@ -684,7 +775,7 @@ if __name__ == "__main__":
                  transcript_lines,
                  egress_request_line, egress_connect, egress_rules,
                  session_merge, rate_interval, sign_test, markdown_table,
-                 shim_props):
+                 shim_cache, host_shim_smoke, shim_props):
         check(test)
     print(f"{len(fails)} failed" if fails else "all passed")
     sys.exit(1 if fails else 0)

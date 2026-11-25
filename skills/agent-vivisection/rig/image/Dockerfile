@@ -2,7 +2,15 @@
 # shim and runner adapters are copied in per session, never baked: an image
 # serves any target, and edits need no rebuild.
 
-FROM debian:trixie-slim
+ARG DEBIAN=debian:trixie-slim
+
+# the shim's compiler: `rig start` builds the shim in it (rig.py shim_binary)
+FROM $DEBIAN AS builder
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc libc6-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM $DEBIAN
 
 # python3: the rig's shim, proxy and adapters; procps: for agent CLIs. Nothing
 # else for the AUT: what it finds is a variant's choice.

@@ -26,11 +26,14 @@ KEEP = 16 << 20  # bytes per stream a record keeps; past them, `truncated`
 # a raw invocation's files (the module doc)
 START, END, ARGV, CWD, PARENT_CMD, STDIN_PATH = (
     "start", "end", "argv", "cwd", "parent_cmd", "stdin_path")
+COUNT = ".count"  # a budget's file: NAME + COUNT
+# the refusal past a budget, as the AUT sees it; printf's: cap, cap
+EXHAUSTED = "invocation budget exhausted (%ld/%ld); refusing"
 
 
 def count_file(trace_dir: str, name: str) -> str:
     """Where a trace dir keeps a CLI's budget (the module doc)."""
-    return os.path.join(trace_dir, f"{name}.count")
+    return os.path.join(trace_dir, name + COUNT)
 
 
 def reserve(count: str, cap: int) -> bool:
@@ -52,5 +55,4 @@ def reserve(count: str, cap: int) -> bool:
 
 
 def exhausted(cap: int) -> str:
-    """The refusal past a budget, as the AUT sees it."""
-    return f"invocation budget exhausted ({cap}/{cap}); refusing"
+    return EXHAUSTED % (cap, cap)
