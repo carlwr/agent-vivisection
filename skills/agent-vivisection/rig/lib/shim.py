@@ -27,6 +27,8 @@ death by a signal, signals it ignores — but for:
 - signals sent to the shim: forwarded (Child); sent to its process group,
   they reach the CLI twice — a CLI that counts them (a second Ctrl-C:
   quit at once) counts two
+- the shim killed by a signal it doesn't forward (SIGKILL): the CLI
+  SIGKILLed with it, its end unrecorded (tracelog.underway)
 - SIGPIPE and SIGXFSZ: at their defaults, a caller's ignoring them lost
   (Python's subprocess resets them)
 - children it leaves holding stdout or stderr: passed through after its
@@ -45,6 +47,7 @@ import signal
 if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
+import ctypes
 import errno
 import fcntl
 import os
@@ -64,10 +67,16 @@ import tracelog
 NOT_FOUND, CANNOT_RUN = 127, 126  # the shell's exit statuses
 KEEP = 16 << 20  # bytes per stream a record keeps; past it, `truncated`
 CHUNK = 1 << 16
-# signals a caller may send the CLI, by the shim's PID — neither the
-# uncatchable nor job control's
-FORWARDED = [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT,
-             signal.SIGUSR1, signal.SIGUSR2, signal.SIGALRM, signal.SIGWINCH]
+# signals a caller may send the CLI, by the shim's PID: all but the
+# uncatchable, job control's, those the shim's own I/O and limits raise,
+# and faults — the shim's own would loop through a handler
+FORWARDED = sorted(signal.valid_signals() - {
+    signal.SIGKILL, signal.SIGSTOP,
+    signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU, signal.SIGCONT,
+    signal.SIGCHLD, signal.SIGPIPE, signal.SIGXFSZ, signal.SIGXCPU,
+    signal.SIGSEGV, signal.SIGBUS, signal.SIGFPE, signal.SIGILL,
+    signal.SIGTRAP, signal.SIGSYS})
+PR_SET_PDEATHSIG = 1  # prctl(2)
 # once the CLI exits, what its children write is recorded until they idle
 # this long, or this long in all
 QUIET_S, DRAIN_S = 0.1, 2.0
@@ -451,23 +460,32 @@ class ReadSource:
         return data
 
 
-def tee_func() -> Tee | None:
-    """tee(2), non-blocking, by ctypes; None where libc lacks it."""
+def libc(name: str, restype: type, *argtypes: type
+         ) -> Callable[..., int] | None:
+    """A libc call Python lacks, by ctypes, raising OSError on failure;
+    None where libc lacks it."""
     try:
-        import ctypes
-        f = ctypes.CDLL(None, use_errno=True).tee
-    except (ImportError, OSError, AttributeError):
+        f = getattr(ctypes.CDLL(None, use_errno=True), name)
+    except (OSError, AttributeError):
         return None
-    f.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_size_t, ctypes.c_uint)
-    f.restype = ctypes.c_ssize_t
+    f.argtypes = argtypes
+    f.restype = restype
 
-    def tee(src: int, dst: int, n: int) -> int:
-        got = f(src, dst, n, 2)  # SPLICE_F_NONBLOCK
+    def call(*args: int) -> int:
+        got = f(*args)
         if got < 0:
             e = ctypes.get_errno()
             raise OSError(e, os.strerror(e))
         return got
-    return tee
+    return call
+
+
+def tee_func() -> Tee | None:
+    """tee(2), non-blocking; None where libc lacks it."""
+    f = libc("tee", ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int,
+             ctypes.c_size_t, ctypes.c_uint)
+    return None if f is None \
+        else lambda src, dst, n: f(src, dst, n, 2)  # SPLICE_F_NONBLOCK
 
 
 def stdin_of() -> Stdin:
@@ -618,28 +636,49 @@ def environ() -> dict[bytes, bytes]:
     return env
 
 
+def handed(ignored: Collection[int]) -> Callable[[], None]:
+    """The CLI's setup, in its process before exec: the signals its caller
+    ignores, ignored again — the shim catches them, to forward; and its
+    death with the shim's (PDEATHSIG), the shim's death by SIGKILL too."""
+    prctl = libc("prctl", ctypes.c_int, ctypes.c_int, ctypes.c_ulong)
+    shim = os.getpid()
+
+    def setup() -> None:
+        for sig in ignored:
+            signal.signal(sig, signal.SIG_IGN)
+        if prctl:
+            prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+            if os.getppid() != shim:  # gone already
+                os.kill(os.getpid(), signal.SIGKILL)
+    return setup
+
+
 class Child:
     """The CLI's process. Signals sent to the shim, forwarded to it: caught
     from before its start — held meanwhile, none lost. One its caller
-    ignores stays ignored, by both."""
+    ignores reaches it ignored, as without the shim — unless it handles
+    it."""
 
     def __init__(self, real: str, argv: list[str], stdin: int | None,
                  stdout: int | None, stderr: int | None):
         self.held: list[int] | None = []  # None once the CLI runs
-        caught = [sig for sig in FORWARDED
-                  if signal.getsignal(sig) is not signal.SIG_IGN]
-        for sig in caught:
+        ignored = {sig for sig in FORWARDED
+                   if signal.getsignal(sig) is signal.SIG_IGN}
+        for sig in FORWARDED:
             signal.signal(sig, self.forward)
         try:
             # close_fds off: the caller's fds reach the CLI, e.g. a `<(...)`;
             # the shim's own are close-on-exec
             self.p = subprocess.Popen(argv, executable=real, stdin=stdin,
                                       stdout=stdout, stderr=stderr,
-                                      env=environ(), close_fds=False)
+                                      env=environ(), close_fds=False,
+                                      preexec_fn=handed(ignored))
         except OSError as e:
-            # not run: a signal held ends the shim, as before the CLI's start
-            for sig in caught:
-                signal.signal(sig, signal.SIG_DFL)
+            # not run: a signal held ends the shim, as before the CLI's
+            # start — or, one its caller ignores, does nothing
+            for sig in FORWARDED:
+                signal.signal(sig, signal.SIG_IGN if sig in ignored
+                              else signal.SIG_DFL)
             for sig in self.held:
                 os.kill(os.getpid(), sig)
             raise NotRun(e) from e

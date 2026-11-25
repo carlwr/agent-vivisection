@@ -365,6 +365,75 @@ def signals(sends: list[tuple[float, signal.Signals]]):
         assert caught == sent and status == 0, f"caught: {caught}"
 
 
+# a CLI that may handle SIG, once ready: what it caught, on stdout
+HANDLER = r"""#!/usr/bin/python3
+import os, signal, time
+sig = int(os.environ["SIG"])
+if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # a C CLI's default
+got = []
+if os.environ["HANDLE"] == "1":
+    signal.signal(sig, lambda s, _: got.append(s))
+open(os.environ["READY"], "w").close()
+end = time.monotonic() + 3
+while not got and time.monotonic() < end:
+    time.sleep(0.01)
+print(*got)
+"""
+DEFAULT_IGNORED = {signal.SIGWINCH, signal.SIGURG}
+
+
+@settings(max_examples=60, deadline=None, database=None, print_blob=True,
+          suppress_health_check=[HealthCheck.too_slow])
+@given(st.sampled_from([*shim.FORWARDED, signal.SIGKILL]), st.booleans(),
+       st.booleans())
+def forwarded(sig: int, ignored: bool, handles: bool):
+    """A signal sent to the shim once the CLI runs, as if sent to the CLI:
+    one its caller ignores, ignored by it still — unless it handles it;
+    else its default. The shim killed outright: the CLI with it, the call
+    settled as unfinished."""
+    killed = sig == signal.SIGKILL  # neither ignored nor handled
+    ignored, handles = ignored and not killed, handles and not killed
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        cli, ready, trace = tmp / "handler", tmp / "ready", tmp / "trace"
+        cli.write_text(HANDLER)
+        cli.chmod(0o755)
+        env = {**os.environ, "VIVI_REAL_BIN": str(cli),
+               "VIVI_TRACE_FILE": str(trace), "VIVI_NAME": "cli",
+               "SIG": str(sig), "HANDLE": str(int(handles)),
+               "READY": str(ready)}
+
+        def as_caller():
+            if ignored:
+                signal.signal(sig, signal.SIG_IGN)
+
+        p = subprocess.Popen(SHIM, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, preexec_fn=as_caller)
+        end = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < end:
+            time.sleep(0.005)
+        p.send_signal(sig)
+        out, _ = p.communicate(timeout=30)
+        end = time.monotonic() + 2
+        while (left := running(str(cli))) and time.monotonic() < end:
+            time.sleep(0.01)
+        for pid in left:
+            os.kill(pid, signal.SIGKILL)
+        settled = tracelog.settle(trace)
+        [r] = tracelog.invocations(trace, strict=True)
+    assert not left, "the CLI left running"
+    assert (settled, "unfinished" in r, "exit" in r) == (
+        killed, killed, not killed), f"settled {settled}: {show(r)}"
+    if handles:
+        expected = (0, f"{sig}\n".encode())
+    elif ignored or sig in DEFAULT_IGNORED:
+        expected = (0, b"\n")
+    else:
+        expected = (-sig, b"")
+    assert (p.returncode, out) == expected, f"{p.returncode}, {show(out)}"
+
+
 def startup_cut(status: int, err: bytes, sent: Container[int]) -> bool:
     """A SIGINT cut Python's own startup short: the shim's docstring."""
     return status == 1 and signal.SIGINT in sent \
@@ -457,6 +526,6 @@ def check(test):
 
 
 if __name__ == "__main__":
-    for test in (invocation, signals, not_run, keep_limit):
+    for test in (invocation, signals, forwarded, not_run, keep_limit):
         check(test)
     sys.exit(1 if fails else 0)
