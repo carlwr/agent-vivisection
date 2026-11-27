@@ -51,7 +51,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - `--system-prompt`: what each runner still adds — its README
 - credentials — the runner's own (its README), and `--env-secret`'s:
   - read from the caller's env at each `rig turn`, not at start
-  - values redacted from copied-out files; `turn.json` `.redacted` lists the files
+  - values redacted from copied-out files, their contents and names — `turn.json` `.redacted` lists them, by name as redacted; not from `fs-diff.txt`: `rig stop` holds no values
   - a value too short to redact without garbling them: `rig turn` refuses
   - a runner's alternatives (an API key or a subscription login): the first set at the first turn, for the whole session — `session.json` `.credentials`
 - a `rig turn` interrupted — SIGTERM, SIGINT, SIGHUP, e.g. a caller's timeout: the adapter asked to stop, the turn recorded with what ran (`turn.json` `.interrupted`; fault `interrupted`)

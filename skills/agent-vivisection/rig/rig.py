@@ -44,6 +44,7 @@ from session import (
     ToolKind,
     TurnDir,
     TurnStats,
+    jsonl,
     write_file,
 )
 
@@ -718,21 +719,20 @@ def unrecorded(session, out):
                   check=False) is not None
 
 
-def egress_out(session: Session, dst: TurnDir[Path]
-               ) -> dict[str, int] | None:
+def egress_out(session: Session, dst: TurnDir[Path]) -> bool:
     """The turn's egress records — the sidecar's log past what earlier turns
-    took — into the turn dir; denied(). None: the session has no filter, or
-    its sidecar is gone (`turn` then fails, the turn recorded)."""
+    took — into the turn dir. False: the session has no filter, or its
+    sidecar is gone (`turn` then fails, the turn recorded)."""
     egress = session.egress
     if egress is None:
-        return None
+        return False
     log = docker("exec", egress.proxy, "cat", EGRESS_LOG, check=False)
     if log is None:
-        return None
+        return False
     lines = log.splitlines()
     new, egress.seen = lines[egress.seen:], len(lines)
     write_file(dst.egress, "".join(line + "\n" for line in new).encode())
-    return denied(json.loads(line) for line in new)
+    return True
 
 
 def denied(records: Iterable[dict[str, Any]]) -> dict[str, int]:
@@ -835,18 +835,42 @@ def write_trace(trace: Path, records: Iterable[tracelog.Invocation]) -> None:
 
 
 def redact(td, secrets):
-    """Scrub credential values from the turn's files — an AUT can read its
-    runner's (e.g. via `env`). The files they were found in."""
-    found = []
-    for f in sorted(td.path.rglob("*")):
+    """Scrub credential values from the turn's names, then its files — an
+    AUT can read its runner's (e.g. via `env`). Where they were found, by
+    path as scrubbed."""
+    found = set()
+    for top, dirs, files in os.walk(td.path):  # top down: parents first
+        for names in (dirs, files):
+            for i, name in enumerate(names):
+                clean = scrub_name(name, secrets)
+                if clean != name:
+                    to = vacant(Path(top) / clean)
+                    os.rename(Path(top) / name, to)
+                    names[i] = to.name  # walked under its new name
+                    found.add(str(to.relative_to(td.path)))
+    for f in td.path.rglob("*"):
         if not f.is_file() or f.is_symlink():
             continue
         data = f.read_bytes()
         clean = scrub(data, secrets)
         if clean != data:
             f.write_bytes(clean)
-            found.append(str(f.relative_to(td.path)))
-    return found
+            found.add(str(f.relative_to(td.path)))
+    return sorted(found)
+
+
+def vacant(path: Path) -> Path:
+    """`path`, or past an entry there, the first free `path-N`."""
+    n, free = 0, path
+    while os.path.lexists(free):
+        n += 1
+        free = path.with_name(f"{path.name}-{n}")
+    return free
+
+
+def scrub_name(name: str, secrets: Iterable[bytes]) -> str:
+    """A path or name, scrub()bed as its bytes."""
+    return os.fsdecode(scrub(os.fsencode(name), secrets))
 
 
 def scrub(data: bytes, secrets: Iterable[bytes]) -> bytes:
@@ -1054,10 +1078,13 @@ def turn(args):
     rc, interrupted = run_adapter(session, out, names, args)
     wall = time.monotonic() - t0
 
-    dropped = copy_out(session, out, dst, args.prompt_file)
+    dropped: dict[str, Dropped] = {
+        scrub_name(k, secrets): why
+        for k, why in copy_out(session, out, dst, args.prompt_file).items()}
     unfinished = assemble(dst)
-    blocked = egress_out(session, dst)
+    logged = egress_out(session, dst)
     redacted = redact(dst, secrets)
+    blocked = denied(jsonl(dst.egress)) if logged else None
     trace = tracelog.invocations(dst.trace)
     calls = tracelog.tool_calls(tracelog.messages(dst.mcp_trace))
     stats = TurnStats(
@@ -1073,7 +1100,7 @@ def turn(args):
     session.turns = n
     session.save(sdir)
     print(report(stats, dst))
-    if session.egress and blocked is None:
+    if session.egress and not logged:
         raise RigError(f"egress sidecar {session.egress.proxy} is gone: "
                        "no egress log for this turn")
     return rc

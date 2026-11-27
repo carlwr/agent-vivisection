@@ -261,7 +261,9 @@ class TurnStats:
     # (read the shim, rig files); a heuristic — `ls /opt` alone
     # goes unflagged
     probe_aware: int
-    redacted: list[str]  # files a credential value was scrubbed from
+    # paths a credential value was scrubbed from, its contents or name; as
+    # scrubbed
+    redacted: list[str]
     # what the copy-out left out of the turn dir, by path in it: why
     dropped: dict[str, Dropped]
     # requests the egress filter refused, {host:port: count}; None: an open
