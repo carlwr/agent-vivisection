@@ -75,6 +75,7 @@ Copy-out — per turn, the adapter's out dir and the work dir, both the AUT's to
 
 - the image, its prompt, its tools on PATH, its work dir's seeds — nothing else from the host: no bind mounts; files are copied in and out, so session dirs work wherever the engine's shared folders end
 - a fresh `HOME` per session: no config, memory or history crosses sessions
+- a non-root user, in a container without capabilities — root's in it neither — where setuid gains nothing, its processes capped: `CONFINED` in `rig.py`; the egress sidecar and `rig exec`'s alike
 - the network — HTTPS to its runner's API hosts only: Network, below
 - the trace mechanics, if it looks: a tool's PATH entry is the shim, a binary under the tool's name; its config, under `/opt/rig`, names the real binary; running that binary directly bypasses the trace (check transcripts); its looking flagged: `turn.json` `.probe_aware`
   - an image command traced in place keeps its own path: called by it, the shim is bypassed

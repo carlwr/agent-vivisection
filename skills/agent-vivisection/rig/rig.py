@@ -109,9 +109,13 @@ PROXY_ENV = {**dict.fromkeys(("HTTPS_PROXY", "https_proxy", "HTTP_PROXY",
                               "http_proxy"), EGRESS_URL),
              **dict.fromkeys(("NO_PROXY", "no_proxy"), "localhost,127.0.0.1")}
 AUT_HOST = "aut"  # the AUT container's name on the session network
-# where the AUT's commands run: no core dumps, as in a typical login shell —
-# the engine's default lets a crashing CLI drop core files in the work dir
-AUT_LIMITS = ["--ulimit", "core=0"]
+# where the AUT's commands run, and the egress sidecar: no capabilities —
+# the rig's root steps touch only root's own files — no privileges gained
+# by setuid, a process cap against fork bombs; no core dumps, as in a
+# typical login shell — the engine's default lets a crashing CLI drop core
+# files in the work dir
+CONFINED = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", "4096", "--ulimit", "core=0"]
 
 # an AUT that read the shim (its strings) or the rig's files leaves their
 # internals in its transcript
@@ -964,7 +968,7 @@ def start(args):
             docker("network", "create", "--internal", egress.network)
             net = ["--network", egress.network, "--network-alias",
                    AUT_HOST, *flags("-e", assignments(PROXY_ENV))]
-        docker("run", "-d", "--init", *AUT_LIMITS, "--name",
+        docker("run", "-d", "--init", *CONFINED, "--name",
                session.container, *net,
                *flags("-e", assignments(env)), tag, "sleep", "infinity")
         resolve_image_tools(session.container, tools)
@@ -1001,7 +1005,7 @@ def start(args):
 def start_egress(egress: Egress) -> None:
     """The egress sidecar: the filter, on the default network and the
     session's — the AUT reaches it by name."""
-    docker("create", "--init", "--name", egress.proxy, BASE, *PY,
+    docker("create", "--init", *CONFINED, "--name", egress.proxy, BASE, *PY,
            LIB / "egress.py", "--port", EGRESS_PORT, "--log", EGRESS_LOG,
            *flags("--allow", egress.allow))
     put(egress.proxy, {LIB / "egress.py": (
@@ -1138,7 +1142,7 @@ def exec_(args):
         path = BIN / name if tool.kind == "tool" else TOOLS / name
         files[path] = (Path(tool.source).read_bytes(), 0o755)
     container = f"{CONTAINER_PREFIX}exec-{random.randrange(1 << 15)}"
-    docker("create", "-i", "--init", *AUT_LIMITS, "--network", "none",
+    docker("create", "-i", "--init", *CONFINED, "--network", "none",
            "--name", container, tag, *args.extra)
     try:
         put(container, files)

@@ -228,6 +228,7 @@ def main(tmp):
     egress(tmp, base, turn)
     alternatives(tmp, base, turn)
     reach(tmp, base, turn)
+    confined(tmp, base, turn)
     exec_cmd()
     proxy_death()
     refusals(tmp, base, s2)
@@ -730,6 +731,37 @@ def reach(tmp, base, turn):
                                      "mcp": tools},
               f"credentials reach tools: {', '.join(tools)}")
         rig("stop", s.path)
+
+
+def confined(tmp, base, turn):
+    """The AUT's container, the egress sidecar, rig exec's: no
+    capabilities — root's neither — no privileges gained by setuid, a
+    process cap."""
+    s = SessionDir(tmp / "s17")
+    r = rig("start", s.path, *base)
+    check(r.returncode == 0, "start: confined")
+    if r.returncode:
+        return
+    session = Session.load(s)
+    assert session.egress
+    for what, name in (("the AUT's container", session.container),
+                       ("the egress sidecar", session.egress.proxy)):
+        host = json.loads(subprocess.run(
+            ["docker", "inspect", "--format", "{{json .HostConfig}}", name],
+            capture_output=True, text=True).stdout)
+        check(host["CapDrop"] == ["ALL"] and host["PidsLimit"] == 4096
+              and "no-new-privileges" in (host["SecurityOpt"] or []),
+              f"confined: {what}")
+    status = "grep -E '^(CapEff|NoNewPrivs):' /proc/self/status"
+    want = ["CapEff:", "0" * 16, "NoNewPrivs:", "1"]
+    t = turn(s, f"print(sh({status!r}))")
+    root = subprocess.run(["docker", "exec", "-u", "root", session.container,
+                           "sh", "-c", status], capture_output=True, text=True)
+    check(t.final.split() == want and root.stdout.split() == want,
+          "confined: the AUT's commands, root's in its container")
+    rig("stop", s.path)
+    r = rig("exec", "--", "sh", "-c", status)
+    check(r.stdout.split() == want, "confined: rig exec")
 
 
 def exec_cmd():

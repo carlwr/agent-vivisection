@@ -49,8 +49,8 @@ import rawtrace
 import rig
 import tracelog
 from rig import (
-    AUT_LIMITS,
     BASE,
+    CONFINED,
     CONTAINER_PREFIX,
     PY,
     REDACTED,
@@ -826,7 +826,7 @@ def shim_props() -> bool:
         env = [x for k, v in shims.items() for x in ("-e", f"{k}={v}")]
         container = f"{CONTAINER_PREFIX}props-{random.randrange(1 << 15)}"
         subprocess.run(
-            ["docker", "create", "--init", *AUT_LIMITS, "--network", "none",
+            ["docker", "create", "--init", *CONFINED, "--network", "none",
              *env, "--name", container, BASE,
              "/opt/rig/bin/python3", "-E", "-s", "/opt/props/shim-props.py"],
             capture_output=True, check=True)
