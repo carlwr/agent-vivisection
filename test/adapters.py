@@ -34,10 +34,8 @@ from unittest import mock
 T = Path(__file__).resolve().parent
 RIG = T.parent / "skills" / "agent-vivisection" / "rig"
 SCRIPTS = RIG.parent / "scripts"
-if sys.version_info < (3, 11):
-    sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
-             f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
+import floor  # noqa: F401
 import runner
 from session import SessionDir, TurnDir, read_json
 

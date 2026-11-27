@@ -21,7 +21,7 @@ The _orchestrator_ runs a multitude of AUT sessions ("a _study_"), possibly whil
 
 - an agent tool that can load this skill, e.g. [_Claude Code_]
 - a [docker engine][docker-engine]
-- [_Python 3.11+_] (stdlib only, nothing more to install)
+- [_Python 3.11.13+_][Python] (stdlib only, nothing more to install)
 - [`jq`], which the _orchestrator_ uses for analysis
 - an API key or a subscription login that works with at least one of the _runners_
 - (typically:) a CLI and/or _MCP server_ to test in the form of a Linux build, or sources that the _orchestrator_ can use to build one
@@ -263,7 +263,7 @@ Similarly, [agents were not allowed](./AGENTS.md) to edit [`SECURITY.md`](./SECU
 [_Docker Engine_]: https://docs.docker.com/engine/install/
 [`docker` CLI]: https://docs.docker.com/reference/cli/docker/
 [`debian:trixie-slim`]: https://hub.docker.com/_/debian
-[_Python 3.11+_]: https://www.python.org/downloads/
+[Python]: https://www.python.org/downloads/
 [`jq`]: https://jqlang.org/
 [`vercel-labs/skills`]: https://github.com/vercel-labs/skills
 [skills.sh]: https://skills.sh

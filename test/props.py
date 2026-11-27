@@ -40,10 +40,8 @@ T = Path(__file__).resolve().parent
 RIG = T.parent / "skills" / "agent-vivisection" / "rig"
 LIB = RIG / "lib"
 SCRIPTS = RIG.parent / "scripts"
-if sys.version_info < (3, 11):
-    sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
-             f"not {sys.version.split()[0]}")
 sys.path[:0] = [str(LIB), str(RIG)]  # the modules below
+import floor  # noqa: F401
 import rawtrace
 import rig
 import tracelog

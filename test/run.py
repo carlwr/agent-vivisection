@@ -27,10 +27,8 @@ from pathlib import Path
 T = Path(__file__).resolve().parent
 RIG = T.parent / "skills" / "agent-vivisection" / "rig"
 LIB = RIG / "lib"
-if sys.version_info < (3, 11):
-    sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
-             f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(LIB))  # the modules below
+import floor  # noqa: F401
 import tracelog
 from session import Session, SessionDir, TurnDir, read_json
 

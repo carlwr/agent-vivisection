@@ -20,10 +20,8 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent / "rig" / "lib"
-if sys.version_info < (3, 11):
-    sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
-             f"not {sys.version.split()[0]}")
-sys.path.insert(0, str(LIB))  # the module below
+sys.path.insert(0, str(LIB))  # the modules below
+import floor  # noqa: F401
 from session import SessionDir, TurnDir, jsonl, read_json
 
 # a turn's commands: (command line, exit status or None)

@@ -26,10 +26,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal, overload
 
 RIG = Path(__file__).resolve().parent
-if sys.version_info < (3, 11):
-    sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
-             f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
+import floor  # noqa: F401
 import rawtrace
 import tracelog
 from runner import TIMED_OUT, WORK, Info, Interrupted, interruptible
