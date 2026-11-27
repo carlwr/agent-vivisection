@@ -198,7 +198,7 @@ Also:
 - AUT learns surface only via the tool — `--help`, the MCP tool list, error messages, trials etc.
 - rig AUTs see the container only — limits: `rig/README.md` "What the AUT sees"
 - subagent runners may not be isolatable; baseline leakage = documented variation
-- AUTs may write artifact files instead of returning inline (varies by system prompt + item framing) — when reporting, capture both `final.txt` and `turn-N/work/`
+- AUTs may write artifact files instead of returning inline (varies by system prompt + item framing) — when reporting, capture both `final.txt` and `turn-N/work/`; what the copy-out left out of them (a link out, a FIFO): `turn.json` `.dropped`
 - AUTs may inspect the PATH entry (`which`, `file`, `head`) and read the shim: trace mechanics leak, budget reset included
   - observation, not failure
   - `turn.json` `.probe_aware > 0` flags it (heuristic)

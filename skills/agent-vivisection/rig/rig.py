@@ -23,7 +23,7 @@ import time
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, overload
+from typing import IO, Any, Literal, overload
 
 RIG = Path(__file__).resolve().parent
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
@@ -33,6 +33,7 @@ import tracelog
 from runner import TIMED_OUT, WORK, Info, Interrupted, interruptible
 from session import (
     Credential,
+    Dropped,
     Egress,
     Session,
     SessionDir,
@@ -40,6 +41,7 @@ from session import (
     ToolKind,
     TurnDir,
     TurnStats,
+    write_file,
 )
 
 IMAGE = os.environ.get("RIG_IMAGE", "aut-rig")
@@ -701,7 +703,7 @@ def egress_out(session: Session, dst: TurnDir[Path]
         return None
     lines = log.splitlines()
     new, egress.seen = lines[egress.seen:], len(lines)
-    dst.egress.write_text("".join(line + "\n" for line in new))
+    write_file(dst.egress, "".join(line + "\n" for line in new).encode())
     return denied(json.loads(line) for line in new)
 
 
@@ -711,31 +713,97 @@ def denied(records: Iterable[dict[str, Any]]) -> dict[str, int]:
                         if not r["allowed"]))
 
 
-def copy_out(session, out, dst, prompt):
-    docker("cp", "-q", f"{session.container}:{out.path}", dst.path)
-    docker("cp", "-q", f"{session.container}:{WORK}", dst.work)
-    dst.prompt.write_bytes(prompt.read_bytes())
+def copy_out(session: Session, out: TurnDir[PurePosixPath],
+             dst: TurnDir[Path], prompt: Path) -> dict[str, Dropped]:
+    """The turn's out dir, then the work dir, into the turn dir (fetch);
+    the prompt beside them. What was left out, by its path in the turn
+    dir."""
+    dropped = fetch(session.container, out.path, dst.path)
+    for path in dst.rig_paths():
+        if os.path.lexists(path):
+            dropped[path.name] = "rig_path"
+            remove(path)
+    work = fetch(session.container, WORK, dst.work)
+    dropped |= {f"{dst.work.name}/{p}": why for p, why in work.items()}
+    write_file(dst.prompt, prompt.read_bytes())
+    return dropped
+
+
+def fetch(container: str, src: PurePosixPath, dst: Path) -> dict[str, Dropped]:
+    """Dir `src`, the AUT's to write, copied out of the container into `dst`
+    (extract). As `SRC/.`: its members named `./…`, dst itself bounds them;
+    a link at src, followed — within the container."""
+    with tempfile.TemporaryFile() as archive:
+        p = subprocess.run(["docker", "cp", f"{container}:{src}/.", "-"],
+                           stdout=archive, stderr=subprocess.PIPE)
+        if p.returncode:
+            err = p.stderr.decode(errors="replace").strip()
+            raise RigError(f"docker cp: {err or f'exit {p.returncode}'}")
+        archive.seek(0)
+        return extract(archive, dst)
+
+
+# why the data filter left a member out; its other refusals: a path out
+FILTERED: dict[type[tarfile.FilterError], Dropped] = {
+    tarfile.SpecialFileError: "special", tarfile.AbsoluteLinkError: "link",
+    tarfile.LinkOutsideDestinationError: "link"}
+
+
+def extract(archive: IO[bytes], dst: Path) -> dict[str, Dropped]:
+    """A tar archive's members, into `dst`, made here, as tarfile's data
+    filter takes them: left out, a link leading out of dst or past
+    resolving, a FIFO or device, a path out of dst; setuid and setgid bits
+    cleared, the owner's exec bit kept. A hard link only to a file
+    extracted before it. What was left out, by its path in dst."""
+    dst.mkdir()
+    dropped: dict[str, Dropped] = {}
+
+    def data(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
+        name = os.path.normpath(member.name)
+        try:
+            kept = tarfile.data_filter(member, path)
+        except tarfile.FilterError as e:
+            dropped[name] = FILTERED.get(type(e), "outside")
+            return None
+        except OSError:  # past resolving: a link loop on its way
+            dropped[name] = "link" if member.issym() or member.islnk() \
+                else "outside"
+            return None
+        # else tarfile would extract its target again, from the archive
+        if kept.islnk() and not os.path.isfile(os.path.join(path,
+                                                            kept.linkname)):
+            dropped[name] = "link"
+            return None
+        return kept
+
+    try:
+        with tarfile.open(fileobj=archive) as tar:
+            tar.extractall(dst, filter=data)
+    except (OSError, tarfile.TarError) as e:
+        raise RigError(f"copy-out into {dst}: {e}") from e
+    return dropped
+
+
+def remove(path: Path) -> None:
+    """A file, or a dir and all in it; a link itself, not its target."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def assemble(dst: TurnDir[Path]) -> int:
-    """The turn's trace, from the shim's raw records copied out — dropped
+    """The turn's trace, from the shim's raw records copied out — removed
     then; how many invocations are unfinished."""
     records = tracelog.assemble(dst.raw_trace)
     write_trace(dst.trace, records)
-    if dst.raw_trace.is_symlink() or not dst.raw_trace.is_dir():
-        dst.raw_trace.unlink(missing_ok=True)
-    else:
-        shutil.rmtree(dst.raw_trace)
+    remove(dst.raw_trace)
     return sum("unfinished" in r for r in records)
 
 
 def write_trace(trace: Path, records: Iterable[tracelog.Invocation]) -> None:
-    """Records as a JSONL trace, put in place whole: what was at its path —
-    the AUT's to plant, a link too — replaced, not followed."""
-    fd, tmp = tempfile.mkstemp(dir=trace.parent, prefix=f".{trace.name}.")
-    with open(fd, "wb") as f:
-        f.writelines(map(tracelog.line, records))
-    os.replace(tmp, trace)
+    """Records as a JSONL trace (write_file)."""
+    write_file(trace, b"".join(map(tracelog.line, records)))
 
 
 def redact(td, secrets):
@@ -954,7 +1022,7 @@ def turn(args):
     rc, interrupted = run_adapter(session, out, names, args)
     wall = time.monotonic() - t0
 
-    copy_out(session, out, dst, args.prompt_file)
+    dropped = copy_out(session, out, dst, args.prompt_file)
     unfinished = assemble(dst)
     blocked = egress_out(session, dst)
     redacted = redact(dst, secrets)
@@ -967,7 +1035,7 @@ def turn(args):
         by_tool=dict(Counter(r["argv"][0] for r in tracelog.ran(trace))),
         mcp_calls=len(tracelog.ran(calls)),
         refused=len(tracelog.refused(trace + calls)), unfinished=unfinished,
-        probe_aware=probe_aware(dst), redacted=redacted,
+        probe_aware=probe_aware(dst), redacted=redacted, dropped=dropped,
         egress_denied=blocked, interrupted=interrupted)
     stats.save(dst)
     session.turns = n
@@ -999,10 +1067,12 @@ def report(stats: TurnStats, dst: TurnDir[Path]) -> str:
         f"{h} x{c}" for h, c in hosts.items()) if hosts else ""
     cut = (f", interrupted by {signal.Signals(stats.interrupted).name}"
            if stats.interrupted else "")
+    dropped = (f", copy-out dropped: {len(stats.dropped)}" if stats.dropped
+               else "")
     return (f"turn {stats.turn}: exit {stats.exit}{cut}, {stats.wall_s:.0f}s, "
             f"{stats.invocations} CLI invocations ({stats.unfinished} "
             f"unfinished), {stats.mcp_calls} MCP calls, {stats.refused} "
-            f"refused{blocked} -> {dst.path}")
+            f"refused{blocked}{dropped} -> {dst.path}")
 
 
 def revoke(args):

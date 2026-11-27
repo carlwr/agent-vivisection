@@ -3,7 +3,9 @@
 Shared by the rig, which writes the session dir; runner adapters, whose out
 dir becomes a turn dir; and readers such as summarize."""
 import json
+import os
 import signal
+import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePath
@@ -16,6 +18,11 @@ Credential = str | list[str]
 ToolKind = Literal["tool", "mcp"]  # a CLI, on PATH; a stdio MCP server
 Fault = Literal["killed", "interrupted", "no_usage", "no_model_calls",
                 "no_final"]  # TurnDir.faults
+# why the copy-out left an entry out of the turn dir (TurnStats.dropped):
+# a link leading out of its dir or past resolving, or a hard link to what
+# is not a file there; a FIFO or device; a path out of the dir; anything at
+# one of the rig's own paths (TurnDir.rig_paths)
+Dropped = Literal["link", "special", "outside", "rig_path"]
 KILLED = 128 + signal.SIGKILL  # a turn's exit: its adapter SIGKILLed
 
 
@@ -25,7 +32,21 @@ def read_json(path: Path, default=None) -> Any:
 
 
 def write_json(path: Path, value) -> None:
-    path.write_text(json.dumps(value, indent=2) + "\n")
+    write_file(path, (json.dumps(value, indent=2) + "\n").encode())
+
+
+def write_file(path: Path, data: bytes) -> None:
+    """Put a file in place whole: what was at its path — a link too —
+    replaced, not followed."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with open(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def jsonl(path: Path) -> Iterator[Any]:
@@ -73,9 +94,16 @@ class TurnDir(Generic[P]):
         """The turn's number, from the dir's name."""
         return int(self.path.name.removeprefix(TURN_PREFIX))
 
+    def rig_paths(self) -> list[P]:
+        """Its paths the rig fills on the host, past the copy-out — never
+        the adapter's: what the AUT left at one is dropped."""
+        return [self.prompt, self.stats, self.trace, self.egress, self.work]
+
     def transcripts(self) -> list[Path]:
-        """Runner-native event streams, whatever their format."""
-        return sorted(Path(self.path).glob("transcript.*"))
+        """Runner-native event streams, whatever their format: files, not
+        links or dirs the AUT made under such a name."""
+        return sorted(p for p in Path(self.path).glob("transcript.*")
+                      if p.is_file() and not p.is_symlink())
 
     def faults(self) -> list[Fault]:
         """Signs the turn did not run as meant — check before counting it:
@@ -234,6 +262,8 @@ class TurnStats:
     # goes unflagged
     probe_aware: int
     redacted: list[str]  # files a credential value was scrubbed from
+    # what the copy-out left out of the turn dir, by path in it: why
+    dropped: dict[str, Dropped]
     # requests the egress filter refused, {host:port: count}; None: an open
     # network
     egress_denied: dict[str, int] | None = None

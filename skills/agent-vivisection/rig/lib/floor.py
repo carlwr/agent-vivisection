@@ -1,6 +1,7 @@
 """The host's Python floor — pyproject.toml's requires-python: tarfile's
-data filter with its 2025 fixes. Imported first, by the rig's scripts and
-tests: on an older Python, they exit naming it."""
+data filter with its 2025 fixes, which the copy-out relies on (rig.py
+extract). Imported first, by the rig's scripts and tests: on an older
+Python, they exit naming it."""
 import sys
 from pathlib import Path
 

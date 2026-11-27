@@ -3,9 +3,10 @@
 shim — as the CLI's caller would see it: stdin, signals, argv[0], env —
 mcp-proxy, an MCP server's exit, its death with the proxy's, budgets under
 concurrency, revoke, --no-tools, timeout, interrupted turns, redaction,
-credential alternatives, the egress filter, work-dir seeds and copy-out,
-variant builds in real containers, and checks every trace record against its
-schema. Needs docker and the base image; a few minutes.
+credential alternatives, the egress filter, work-dir seeds and copy-out —
+what an AUT plants for the host dropped — variant builds in real
+containers, and checks every trace record against its schema. Needs docker
+and the base image; a few minutes.
 
 Usage: run.py [--keep DIR]   (keeps the session dirs, e.g. for a look)
 """
@@ -15,6 +16,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -219,6 +221,7 @@ def main(tmp):
     variants(tmp, base, turn)
     shim_fidelity(tmp, base, turn)
     tampered(tmp, base, turn)
+    planted(tmp, base, turn)
     interrupts(tmp, base, turn)
     mcp_exit(tmp, base, turn)
     work_files(tmp, base, turn)
@@ -415,6 +418,58 @@ def tampered(tmp, base, turn):
           and canary.read_text() == "canary"
           and not t.dir.trace.is_symlink() and not t.dir.raw_trace.exists(),
           "tampered raw trace: plants skipped, trace.jsonl not followed")
+    rig("stop", s.path)
+
+
+def planted(tmp, base, turn):
+    """An AUT that plants for the host, in its out dir and work dir: links
+    out of the turn dir — absolute or not, at the rig's own paths, in the
+    work dir's place — a dir at a rig path, a FIFO under a transcript's
+    name, a setuid file: dropped or cleared, each recorded; nothing outside
+    the turn dir followed, the turn not hung; a link within it, an
+    executable kept."""
+    s = SessionDir(tmp / "s14")
+    r = rig("start", s.path, *base)
+    check(r.returncode == 0, "start: planted copy-out")
+    if r.returncode:
+        return
+    canary, away = tmp / "canary-planted", tmp / "away"
+    canary.write_text("canary")
+    t = turn(s, rf"""
+        raw = sh("sed -n 's/^trace_dir //p' /opt/rig/state/turn").strip()
+        out = os.path.dirname(raw)
+        os.symlink("{canary}", f"{{out}}/turn.json")
+        os.symlink("{canary}", f"{{out}}/prompt.txt")
+        os.symlink("{away}", f"{{out}}/work")
+        os.mkdir(f"{{out}}/egress.jsonl")
+        os.symlink("../../..", f"{{out}}/up")
+        os.symlink("final.txt", f"{{out}}/near")
+        os.mkfifo(f"{{out}}/transcript.x")
+        open(f"{{out}}/suid", "w").write("x")
+        os.chmod(f"{{out}}/suid", 0o4755)
+        os.symlink("{canary}", "leak")
+        os.mkfifo("pipe")
+        open("run.sh", "w").write("#!/bin/sh\n")
+        os.chmod("run.sh", 0o755)
+        print("planted")
+    """, "--timeout", "60")
+    within = t.dir.path.resolve()
+    out = [p for p in within.rglob("*") if p.is_symlink()
+           and not Path(os.path.realpath(p)).is_relative_to(within)]
+    suid = (t.dir.path / "suid").stat().st_mode
+    check(t.rc == 0 and t.final.strip() == "planted"
+          and t.stats["dropped"] == {
+              "turn.json": "link", "prompt.txt": "link", "work": "link",
+              "egress.jsonl": "rig_path", "up": "link",
+              "transcript.x": "special", "work/leak": "link",
+              "work/pipe": "special"}
+          and canary.read_text() == "canary" and not away.exists()
+          and not out and (t.dir.path / "near").is_symlink()
+          and all(f.is_file() and not f.is_symlink() for f in (
+              t.dir.prompt, t.dir.stats, t.dir.egress))
+          and not suid & stat.S_ISUID and suid & stat.S_IXUSR
+          and os.access(t.dir.work / "run.sh", os.X_OK),
+          "planted for the host: dropped, recorded, nothing followed")
     rig("stop", s.path)
 
 

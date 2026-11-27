@@ -2,7 +2,8 @@
 """Property tests (Hypothesis): no model, no API. On the host: trace
 records' JSONL round trip, mcp-proxy passing lines through both ways and
 ending as its server does, credential redaction, session.json's round trip,
-transcripts read leniently, traces the AUT wrote to, the egress filter's
+transcripts read leniently, traces the AUT wrote to, archives it shaped
+for the copy-out, the egress filter's
 request lines and host rules; the scripts' merge over turns, intervals, sign
 test and tables; the shim's build cache, and its host build (skipped
 without cc). In the rig's base image: the shim — test/shim-props.py. Needs
@@ -23,8 +24,10 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import traceback
@@ -463,6 +466,91 @@ def tampered_raw(records: list[dict[str, Any]], junk: list[str],
     assert len(got) == len(records), "a planted link followed"
 
 
+# a copied-out dir's archive (`docker cp SRC/.`), as the AUT can shape it:
+# each path once, a dir before what is in it — files of any mode; links in,
+# out, through others; a hard link to an entry before it; a FIFO, a device
+TREE = ["a", "b", "d", "d/a", "d/b"]
+LINK_TARGETS = ["/abs", ".", "..", "../..", "../outside/secret", "a", "d",
+                "d/a", "d/b/..", "d/a/../..", "d/../../outside", "nowhere",
+                "../dst/a"]
+entries = st.one_of(
+    st.tuples(st.just("file"),
+              st.sampled_from([0o600, 0o644, 0o755, 0o4755, 0o2755, 0o6777])),
+    st.tuples(st.just("dir"), st.none()),
+    st.tuples(st.just("symlink"), st.sampled_from(LINK_TARGETS)),
+    st.tuples(st.just("hardlink"), st.sampled_from(TREE)),
+    st.tuples(st.sampled_from(["fifo", "device"]), st.none()))
+
+
+def archived(tree: dict[str, tuple[str, Any]]
+             ) -> tuple[bytes, list[tuple[str, str, Any]]]:
+    """The tree as such an archive, and its entries as (path, kind, arg),
+    in the archive's order: TREE's, an entry in a dir only if its parent
+    is one, a hard link only to an entry before it."""
+    buf, done = io.BytesIO(), []
+    types = {"dir": tarfile.DIRTYPE, "symlink": tarfile.SYMTYPE,
+             "hardlink": tarfile.LNKTYPE, "fifo": tarfile.FIFOTYPE,
+             "device": tarfile.CHRTYPE}
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        root = tarfile.TarInfo(".")
+        root.type = tarfile.DIRTYPE
+        tar.addfile(root)
+        for path in (p for p in TREE if p in tree):
+            kind, arg = tree[path]
+            parent = str(PurePosixPath(path).parent)
+            in_dir = parent == "." or tree.get(parent, ("",))[0] == "dir"
+            if not in_dir or kind == "hardlink" \
+                    and arg not in [p for p, _, _ in done]:
+                continue
+            info = tarfile.TarInfo("./" + path)
+            if kind == "file":
+                info.mode, info.size = arg, 1
+            else:
+                info.type = types[kind]
+            if kind == "symlink":
+                info.linkname = arg
+            elif kind == "hardlink":
+                info.linkname = "./" + arg
+            tar.addfile(info, io.BytesIO(b"x") if kind == "file" else None)
+            done.append((path, kind, arg))
+    return buf.getvalue(), done
+
+
+@settings(max_examples=500, deadline=None)
+@given(st.dictionaries(st.sampled_from(TREE), entries))
+def copy_out_extract(tree: dict[str, tuple[str, Any]]):
+    """A copied-out archive, extracted as the rig does: each entry in the
+    dir or dropped, never both — a FIFO, a device, an absolute link always
+    dropped; nothing outside the dir touched or made; in it only dirs,
+    files without setuid or setgid bits, and links resolving inside it."""
+    data, done = archived(tree)
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d).resolve()
+        outside, dst = root / "outside", root / "dst"
+        outside.mkdir()
+        (outside / "secret").write_text("secret")
+        dropped = rig.extract(io.BytesIO(data), dst)
+        assert sorted(os.listdir(root)) == ["dst", "outside"]
+        assert os.listdir(outside) == ["secret"]
+        assert (outside / "secret").read_text() == "secret"
+        for parent, dirs, files in os.walk(dst):
+            for name in dirs + files:
+                path = Path(parent, name)
+                mode = path.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    real = os.path.realpath(path)
+                    assert os.path.commonpath([real, dst]) == str(dst), path
+                else:
+                    assert stat.S_ISREG(mode) or stat.S_ISDIR(mode), path
+                    assert not mode & (stat.S_ISUID | stat.S_ISGID), path
+        for path, kind, arg in done:
+            assert (path in dropped) != os.path.lexists(dst / path), path
+            if kind in ("fifo", "device") \
+                    or kind == "symlink" and arg.startswith("/"):
+                assert path in dropped, path
+        assert set(dropped) <= {path for path, _, _ in done}
+
+
 # strings as a lax runner writes them: raw control characters, separators
 # str.splitlines() would split at, U+FFFD standing in for bytes not UTF-8
 odd = st.text(st.characters(exclude_categories=("Cs",))
@@ -771,6 +859,7 @@ if __name__ == "__main__":
     for test in (trace_round_trip, mcp_passthrough, mcp_server_end,
                  redaction, session_round_trip, tampered_traces,
                  raw_round_trip, assemble_script, keep_limit, tampered_raw,
+                 copy_out_extract,
                  transcript_lines,
                  egress_request_line, egress_connect, egress_rules,
                  session_merge, rate_interval, sign_test, markdown_table,

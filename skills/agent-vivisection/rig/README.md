@@ -64,6 +64,13 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - layout and records — `session.json`, `turn-N/`, `turn.json`: `lib/session.py`
 - trace records: `lib/trace.schema.json`, `lib/mcp-trace.schema.json`
 
+Copy-out — per turn, the adapter's out dir and the work dir, both the AUT's to write, into `turn-N/` as data (`extract` in `rig.py`):
+
+- dropped, each in `turn.json` `.dropped` with why: links leading out of their dir — absolute, `..` — or past resolving; FIFOs, devices; whatever sits at a path the rig writes itself (`TurnDir.rig_paths`)
+- kept: links within the dir; files as written, the owner's exec bit too — an AUT-built executable lands executable
+- cleared: setuid, setgid, group and other write bits
+- a link at the out dir or work dir itself: followed, within the container
+
 ## What the AUT sees
 
 - the image, its prompt, its tools on PATH, its work dir's seeds — nothing else from the host: no bind mounts; files are copied in and out, so session dirs work wherever the engine's shared folders end
