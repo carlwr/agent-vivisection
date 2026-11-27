@@ -1,10 +1,10 @@
 # Runner: opencode
 
-opencode CLI (`opencode run`). Credentials follow the model's provider — name them at start, e.g. `rig start ... --model deepseek/deepseek-flash --env-secret DEEPSEEK_API_KEY`.
+opencode CLI (`opencode run`). Credentials: the key of the model's provider, by its `provider/` prefix — the adapter's table, forwarded as other runners' keys are; a provider not in it: `rig start --env-secret NAME`, plus `--allow-host` (Network).
 
 - the name the provider's SDK reads, which may not be the provider's own — `google/*`: `GOOGLE_GENERATIVE_AI_API_KEY`, not `GEMINI_API_KEY`; by reference: `GOOGLE_GENERATIVE_AI_API_KEY=$GEMINI_API_KEY rig turn ...`
 - `opencode models` takes either: it lists, it does not call
-- a missing key: exit 1, faults `no_model_calls`, `no_final`; the transcript names it (`ProviderAuthError`)
+- a key unset: `rig turn` refuses; one not forwarded — a provider not in the table, no `--env-secret`: exit 1, faults `no_model_calls`, `no_final`; the transcript names it (`ProviderAuthError`)
 
 ## Models
 

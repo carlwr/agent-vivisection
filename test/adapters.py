@@ -295,11 +295,14 @@ def auth(tmp):
           "codex: a ChatGPT login copied in; one due for refresh refused")
 
     shown = info([[claude.KEY, claude.TOKEN]], claude.HOSTS, "haiku")
-    routed = info([], opencode.hosts, "deepseek/deepseek-flash")
+    routed = info(opencode.credentials, opencode.hosts,
+                  "deepseek/deepseek-flash")
+    free = info(opencode.credentials, opencode.hosts, "opencode/big-pickle")
     check(shown["env"] == [[claude.KEY, claude.TOKEN]]
           and shown["hosts"] == ["api.anthropic.com"]
-          and routed["hosts"] == ["models.opencode.ai", "api.deepseek.com"],
-          "--info: credential alternatives; API hosts, by model")
+          and routed["hosts"] == ["models.opencode.ai", "api.deepseek.com"]
+          and routed["env"] == ["DEEPSEEK_API_KEY"] and free["env"] == [],
+          "--info: credential alternatives; API hosts, keys, by model")
 
 
 if __name__ == "__main__":

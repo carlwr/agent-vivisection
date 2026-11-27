@@ -9,18 +9,31 @@ from typing import Any
 import runner
 from runner import Usage, dig, first, last, select, total
 
-# the egress filter's hosts, by the model's `provider/` prefix (README)
-PROVIDER_HOSTS = {"deepseek": "api.deepseek.com",
-                  "anthropic": "api.anthropic.com",
-                  "openai": "api.openai.com",
-                  "google": "generativelanguage.googleapis.com",
-                  "opencode": "opencode.ai"}
+# by the model's `provider/` prefix (README): the egress filter's host, the
+# key the provider's SDK reads
+PROVIDERS = {
+    "deepseek": ("api.deepseek.com", ["DEEPSEEK_API_KEY"]),
+    "anthropic": ("api.anthropic.com", ["ANTHROPIC_API_KEY"]),
+    "openai": ("api.openai.com", ["OPENAI_API_KEY"]),
+    "google": ("generativelanguage.googleapis.com",
+               ["GOOGLE_GENERATIVE_AI_API_KEY"]),
+    "opencode": ("opencode.ai", []),  # free models: no key
+}
 CATALOG = "models.opencode.ai"
 
 
+def provider(model):
+    return PROVIDERS.get(model.partition("/")[0])
+
+
 def hosts(model):
-    provider = model.partition("/")[0]
-    return [CATALOG, *filter(None, [PROVIDER_HOSTS.get(provider)])]
+    p = provider(model)
+    return [CATALOG, *([p[0]] if p else [])]
+
+
+def credentials(model):
+    p = provider(model)
+    return p[1] if p else []
 
 
 def session(turn):
@@ -85,4 +98,5 @@ def collect(events: list[Any], turn: runner.Turn
 
 
 if __name__ == "__main__":
-    runner.main([], ["opencode", "--version"], command, collect, hosts)
+    runner.main(credentials, ["opencode", "--version"], command, collect,
+                hosts)

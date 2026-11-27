@@ -82,6 +82,7 @@ class Info(TypedDict):
 
 # an adapter's parts, for `main`
 Version = list[str] | str  # a string, or argv printing it
+Env = list[Credential] | Callable[[str], list[Credential]]  # or by model
 Hosts = Iterable[str] | Callable[[str], Iterable[str]]  # or by model
 Command = Callable[[Turn], list[str]]  # the turn -> the agent CLI's argv
 # transcript events -> final text, usage
@@ -94,10 +95,9 @@ def die(msg: str) -> NoReturn:
     sys.exit(2)
 
 
-def receive(env: list[Credential], version: Version, hosts: Hosts = ()
-            ) -> Turn:
+def receive(env: Env, version: Version, hosts: Hosts = ()) -> Turn:
     """The turn, from the rig's arguments. With --info instead: print Info
-    as JSON and exit — `hosts` by model: --info gets --model."""
+    as JSON and exit — `env`, `hosts` by model: --info gets --model."""
     p = argparse.ArgumentParser()
     p.add_argument("--info", action="store_true")
     for opt in ("--model", "--prompt-file", "--out-dir", "--mcp"):
@@ -110,8 +110,10 @@ def receive(env: list[Credential], version: Version, hosts: Hosts = ()
     cut = argv.index("--") if "--" in argv else len(argv)
     args = p.parse_args(argv[:cut])
     if args.info:
-        reach = hosts(args.model or "") if callable(hosts) else hosts
-        info: Info = {"version": version_of(version), "env": env,
+        model = args.model or ""
+        reach = hosts(model) if callable(hosts) else hosts
+        info: Info = {"version": version_of(version),
+                      "env": env(model) if callable(env) else env,
                       "hosts": list(reach)}
         print(json.dumps(info))
         sys.exit(0)
@@ -225,8 +227,8 @@ def finish(turn: Turn, final: str | None, usage: Usage) -> None:
     write_json(turn.out.usage, asdict(usage))
 
 
-def main(env: list[Credential], version: Version, command: Command,
-         collect: Collect, hosts: Hosts = ()) -> NoReturn:
+def main(env: Env, version: Version, command: Command, collect: Collect,
+         hosts: Hosts = ()) -> NoReturn:
     """An adapter around an agent CLI. `env`, `version`, `hosts`: as for
     `receive`."""
     turn = receive(env, version, hosts)
