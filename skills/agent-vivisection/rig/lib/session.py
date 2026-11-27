@@ -188,7 +188,7 @@ class Egress:
 
     network: str  # the session's, internal
     proxy: str  # the sidecar container, running lib/egress.py
-    allow: list[str] = field(default_factory=list)  # hosts, as --allow-host's
+    allow: list[str] = field(default_factory=list)  # rules, as --allow-host's
     seen: int = 0  # lines of the sidecar's log taken by earlier turns
 
 

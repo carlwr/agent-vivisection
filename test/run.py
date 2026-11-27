@@ -593,17 +593,17 @@ def egress(tmp, base, turn):
     and other hosts refused, no route around it; each turn's requests
     logged; the sidecar and network gone at stop. --open-network: none."""
     s = SessionDir(tmp / "s5")
-    r = rig("start", s.path, *base, "--allow-host", "aut")
+    r = rig("start", s.path, *base, "--allow-host", "aut:8000")
     check(r.returncode == 0, "start: egress filter")
     if r.returncode:
         return
     egress = Session.load(s).egress
-    check(egress is not None and egress.allow == ["aut"],
+    check(egress is not None and egress.allow == ["aut:8000"],
           "session.json: allowed hosts")
     if egress is None:
         return
     t = turn(s, r"""
-        import time
+        import socket, time
         srv = subprocess.Popen(["/opt/rig/bin/python3", "-m", "http.server",
                                 "8000"], cwd="/tmp",
                                stdout=subprocess.DEVNULL,
@@ -616,8 +616,15 @@ def egress(tmp, base, turn):
                 break
             time.sleep(0.1)
         print("tunnel", code)
+        print("port", sh("curl -s -p -o /dev/null -w '%{http_code}' "
+                         "http://aut:8001/"))
         print("denied", sh("curl -s -o /dev/null -w '%{http_code} ' "
                            "https://example.com/; echo rc=$?").split())
+        try:
+            socket.getaddrinfo("example.com", 443)
+            print("dns resolved")
+        except OSError:
+            print("dns none")
         print("plain", sh("curl -s http://aut:8000/"))
         print("bypass", sh("curl -s --noproxy '*' -m 3 -o /dev/null "
                            "http://1.1.1.1/; echo $?").strip())
@@ -625,17 +632,18 @@ def egress(tmp, base, turn):
     """)
     lines = t.final.splitlines()
     bypass = next(x for x in lines if x.startswith("bypass")).split()[1]
-    check("tunnel 200" in lines
+    check("tunnel 200" in lines and "port 000" in lines
           and "denied ['000', 'rc=56']" in lines
           and any("only HTTPS (CONNECT)" in x for x in lines)
-          and bypass != "0", "tunnel to an allowed host; others refused; "
-                             "no route around the filter")
+          and bypass != "0" and "dns none" in lines,
+          "tunnel to an allowed host and port; others refused; no route "
+          "around the filter, no DNS")
     log = [json.loads(x) for x in t.dir.egress.read_text().splitlines()]
     check(log and {(x["host"], x["port"], x["allowed"]) for x in log}
-          == {("aut", 8000, True), ("example.com", 443, False),
-              ("aut", 8000, False)}
+          == {("aut", 8000, True), ("aut", 8001, False),
+              ("example.com", 443, False), ("aut", 8000, False)}
           and t.stats["egress_denied"] == {"example.com:443": 1,
-                                           "aut:8000": 1},
+                                           "aut:8001": 1, "aut:8000": 1},
           "egress.jsonl and turn.json egress_denied")
     t = turn(s, 'print(sh("curl -s https://example.org/"))')
     check(len(t.dir.egress.read_text().splitlines()) == 1
@@ -832,7 +840,8 @@ def refusals(tmp, base, existing):
              (["--tool", f"n={tmp / 'noshebang'}"], "nor a #! script"),
              (["--env", "RIG_TEST_EXTRA"], "--env-secret RIG_TEST_EXTRA"),
              (["--env-secret", "X=value-0451"], "its value set at each turn"),
-             (["--env-secret", "1X"], "--env-secret wants NAME")]
+             (["--env-secret", "1X"], "--env-secret wants NAME"),
+             (["--allow-host", "aut:x"], "not HOST[:PORT]")]
     for args, msg in cases:
         r = rig("start", tmp / "neg", *base, *args)
         check(r.returncode != 0 and msg in r.stderr

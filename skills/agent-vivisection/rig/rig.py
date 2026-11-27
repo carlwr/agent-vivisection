@@ -27,7 +27,10 @@ from typing import IO, Any, Literal, overload
 
 RIG = Path(__file__).resolve().parent
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
-import floor  # noqa: F401
+import floor  # noqa: F401  # first: the version guard
+
+# isort: split
+import egress
 import rawtrace
 import tracelog
 from runner import TIMED_OUT, WORK, Info, Interrupted, interruptible
@@ -428,6 +431,15 @@ def env_secrets_of(specs: list[str]) -> list[str]:
             raise RigError(f"--env-secret wants NAME, its value set at each "
                            f"turn ({name}=... rig turn ...): {name}=…")
     return list(dict.fromkeys(specs))
+
+
+def allow_host(text: str) -> str:
+    """--allow-host's rule, checked; kept as given."""
+    try:
+        egress.rule(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+    return text
 
 
 def labels_of(specs: list[str]) -> dict[str, str]:
@@ -1239,10 +1251,12 @@ def parser():
              "reaches the container")
     add("--system-prompt", type=Path, metavar="FILE",
         help="replaces the runner's own system prompt, for the whole session")
-    add("--allow-host", action="append", default=[], metavar="HOST",
-        help="reachable over HTTPS beyond the runner's API hosts; "
-             "`.example.com`: the domain and its subdomains; `*`: any, "
-             "still logged")
+    add("--allow-host", action="append", default=[], type=allow_host,
+        metavar="HOST[:PORT]",
+        help="reachable over HTTPS beyond the runner's API hosts; HOST: a "
+             "name; `.example.com`: the domain and its subdomains; `*`: "
+             "any, still logged; an IP address, IPv6 as [ADDR]; PORT: "
+             f"default {egress.HTTPS}")
     add("--open-network", action="store_true",
         help="no egress filter: the engine's network, unlogged")
 

@@ -619,19 +619,61 @@ def egress_connect(host: str, port: int):
 
 
 @settings(max_examples=300)
-@given(hostnames, hostnames, labels)
-def egress_rules(host: str, domain: str, label: str):
+@given(hostnames, hostnames, labels, st.integers(1, 65535))
+def egress_rules(host: str, domain: str, label: str, port: int):
     """`*`: any host; a name: that host alone, whatever its case or root
     dot; `.domain`: the domain and its subdomains — not a name that merely
-    ends in it."""
+    ends in it; each on 443, or the port it names alone."""
+    def allowed(host, *rules, port=443):
+        return egress.allowed(host, port, map(egress.rule, rules))
+
     sub = f"{label}.{domain}"
-    assert egress.allowed(host, ["*"])
-    assert egress.allowed(host.upper() + ".", [host])
-    assert egress.allowed(host, [host.upper() + "."])
-    assert egress.allowed(sub, ["." + domain])
-    assert egress.allowed(domain, ["." + domain.upper()])
-    assert not egress.allowed(sub, [domain])
-    assert not egress.allowed(label + domain, ["." + domain])
+    assert allowed(host, "*")
+    assert allowed(host.upper() + ".", host)
+    assert allowed(host, host.upper() + ".")
+    assert allowed(sub, "." + domain)
+    assert allowed(domain, "." + domain.upper())
+    assert not allowed(sub, domain)
+    assert not allowed(label + domain, "." + domain)
+    other = port % 65535 + 1
+    for r in ("*", host, "." + host):
+        assert allowed(host, f"{r}:{port}", port=port)
+        assert not allowed(host, f"{r}:{port}", port=other)
+        assert allowed(host, r, port=port) == (port == 443)
+
+
+@settings(max_examples=300)
+@given(st.ip_addresses(), st.none() | st.integers(1, 65535))
+def egress_rule_addresses(address, port: int | None):
+    """An IP address rule — IPv6 bracketed — admits the address in any
+    spelling, on its port."""
+    shown = f"[{address}]" if address.version == 6 else str(address)
+    r = egress.rule(shown + (f":{port}" if port else ""))
+    assert r == egress.Rule(str(address), port or 443)
+    assert egress.allowed(address.exploded, port or 443, [r])
+
+
+@settings(max_examples=300)
+@given(st.text(max_size=12))
+def egress_rule_syntax(text: str):
+    """Any text parses as a rule, or is refused with ValueError."""
+    try:
+        r = egress.rule(text)
+    except ValueError:
+        return
+    assert 0 < r.port < 1 << 16 and r.pattern
+
+
+def egress_rule_refusals():
+    """Malformed rules: refused."""
+    for text in ("", ".", "a:", "a:0", "a:65536", "a:x", "a:b:c", "::1",
+                 "[1.2.3.4]", "[::1]x", "[::1]:", "a b", "a/b", "u@a",
+                 "*.a"):
+        try:
+            egress.rule(text)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted: {text!r}")
 
 
 scalars = st.none() | st.booleans() | st.integers(-3, 3)
@@ -862,6 +904,8 @@ if __name__ == "__main__":
                  copy_out_extract,
                  transcript_lines,
                  egress_request_line, egress_connect, egress_rules,
+                 egress_rule_addresses, egress_rule_syntax,
+                 egress_rule_refusals,
                  session_merge, rate_interval, sign_test, markdown_table,
                  shim_cache, host_shim_smoke, shim_props):
         check(test)
