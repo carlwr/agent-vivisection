@@ -29,6 +29,7 @@ from pathlib import Path
 T = Path(__file__).resolve().parent
 RIG = T.parent / "skills" / "agent-vivisection" / "rig"
 LIB = RIG / "lib"
+SCRIPTS = RIG.parent / "scripts"
 sys.path.insert(0, str(LIB))  # the modules below
 import floor  # noqa: F401
 import tracelog
@@ -493,6 +494,16 @@ def planted(tmp, base, turn):
           and not suid & stat.S_ISUID and suid & stat.S_IXUSR
           and os.access(t.dir.work / "run.sh", os.X_OK),
           "planted for the host: dropped, recorded, nothing followed")
+    t = turn(s, r"""
+        raw = sh("sed -n 's/^trace_dir //p' /opt/rig/state/turn").strip()
+        os.mkdir(os.path.join(os.path.dirname(raw), "usage.json"))
+        print("planted")
+    """)
+    summary = subprocess.run([sys.executable, SCRIPTS / "summarize.py",
+                              "--sessions", s.path], capture_output=True)
+    check(t.dir.usage.is_dir() and "no_usage" in t.dir.faults()
+          and summary.returncode == 0,
+          "a dir at usage.json: fault no_usage; summarize reads on")
     rig("stop", s.path)
 
 

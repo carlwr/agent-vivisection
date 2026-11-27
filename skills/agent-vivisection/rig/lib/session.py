@@ -27,8 +27,9 @@ KILLED = 128 + signal.SIGKILL  # a turn's exit: its adapter SIGKILLed
 
 
 def read_json(path: Path, default=None) -> Any:
-    """The file's JSON; `default` if the file is missing."""
-    return json.loads(path.read_text()) if path.exists() else default
+    """The file's JSON; `default` if no file is there — a dir or FIFO an
+    AUT made under its name neither."""
+    return json.loads(path.read_text()) if path.is_file() else default
 
 
 def write_json(path: Path, value) -> None:
