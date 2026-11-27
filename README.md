@@ -209,7 +209,7 @@ Note that any model server-side tools, including any that make remote requests (
 
 ### AUT -> orchestrator back-channel
 
-AUT sessions are run in containers. This offers a fair bit of isolation. The rig offers some further measures to prevent AUTs from affecting the host system through the [text channel][^tracing] it has back to the orchestrator: secret-like strings and links are stripped, and for output from AUTs that is to be executed (e.g. for checks/grading) a throw-away container is used. It might be sensible to believe that this offers basic protection against mistakes, but the isolation should not be assumed to hold up against adversarial AUTs.
+Traces[^tracing] are stripped of values matching known _secrets_ that the rig has passed into the container (runner credentials and any `rig/rig.py start --env-secret NAME ...`).
 
 ### Supply chain
 

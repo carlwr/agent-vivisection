@@ -35,7 +35,7 @@ import tracelog
 from session import Session, SessionDir, TurnDir, read_json
 
 SECRET = "rig-test-secret-0451"  # the runner's credential
-EXTRA = "extra-credential-0451"  # forwarded with --env
+EXTRA = "extra-credential-0451"  # forwarded with --env-secret
 fails = []
 last_stderr = ""  # the last rig call's, for failure reports
 
@@ -106,7 +106,7 @@ def main(tmp):
     tool = f"tool={T / 'tool'}"
     r = rig("start", s.path, *base, "--tool", tool,
             "--mcp", f"echo={T / 'mcp-server.py'}",
-            "--env", "RIG_TEST_EXTRA", "--system-prompt", sp,
+            "--env-secret", "RIG_TEST_EXTRA", "--system-prompt", sp,
             "--label", "arm=a", "--label", "rep=1")
     check(r.returncode == 0, "start")
     if r.returncode:
@@ -160,7 +160,7 @@ def main(tmp):
           "turn.json counts")
     check(SECRET not in t.final and "[redacted] [redacted]" in t.final
           and "final.txt" in t.stats["redacted"],
-          "runner credential redacted; --env forwarded")
+          "runner credential redacted; --env-secret forwarded")
     check(t.stats["probe_aware"] > 0,
           "probe_aware: rig paths in the transcript")
     check((t.dir.work / "out.txt").read_text() == "artifact"
@@ -234,8 +234,8 @@ def main(tmp):
 
 
 def image_tools(tmp, base, turn):
-    """--tool NAME: the image's own command, traced in place; --env
-    NAME=VALUE: a plain setting, not redacted."""
+    """--tool NAME: the image's own command, traced in place; --env: a
+    plain setting, not redacted."""
     s = SessionDir(tmp / "s3")
     r = rig("start", s.path, *base, "--tool", "base64", "--tool", "stat",
             "--env", "RIG_TEST_PLAIN=plain-0451")
@@ -246,8 +246,8 @@ def image_tools(tmp, base, turn):
     real = session.tools["base64"].image_path
     check(real and real.startswith("/usr/") and session.tools["base64"].kind
           == "tool" and session.tools["base64"].sha256 is None
-          and session.settings == {"RIG_TEST_PLAIN": "plain-0451"},
-          "session.json: image tool's path, no digest; settings")
+          and session.env == {"RIG_TEST_PLAIN": "plain-0451"},
+          "session.json: image tool's path, no digest; --env's")
     t = turn(s, r"""
         print(sh("printf hi | base64"))
         print(sh("command -v base64"))
@@ -762,10 +762,14 @@ def refusals(tmp, base, existing):
              (["--mcp", "noequals"], "NAME=PATH"),
              (["--file", f"../x={tmp}"], "REL inside the work dir"),
              (["--file", f"x={tmp / 'no-such-0451'}"], "no such file"),
-             (["--tool", f"n={tmp / 'noshebang'}"], "nor a #! script")]
+             (["--tool", f"n={tmp / 'noshebang'}"], "nor a #! script"),
+             (["--env", "RIG_TEST_EXTRA"], "--env-secret RIG_TEST_EXTRA"),
+             (["--env-secret", "X=value-0451"], "its value set at each turn"),
+             (["--env-secret", "1X"], "--env-secret wants NAME")]
     for args, msg in cases:
         r = rig("start", tmp / "neg", *base, *args)
         check(r.returncode != 0 and msg in r.stderr
+              and "value-0451" not in r.stderr
               and not (tmp / "neg").exists(), f"start refuses: {msg}")
     r = rig("start", existing.path, *base)
     check(r.returncode != 0 and "session exists" in r.stderr,

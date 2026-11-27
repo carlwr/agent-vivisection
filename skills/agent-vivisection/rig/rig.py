@@ -399,20 +399,31 @@ def files_of(specs: list[str]) -> dict[str, str]:
     return files
 
 
-def settings_of(specs: list[str]) -> tuple[dict[str, str], list[str]]:
-    """--env NAME=VALUE: plain settings, by name; bare --env NAME:
-    credentials, their names."""
-    settings: dict[str, str] = {}
-    names: list[str] = []
+def env_of(specs: list[str]) -> dict[str, str]:
+    """--env NAME=VALUE's, by name."""
+    env: dict[str, str] = {}
     for spec in specs:
         name, sep, value = spec.partition("=")
         if not ENV_NAME.fullmatch(name):
-            raise RigError(f"--env wants NAME or NAME=VALUE: {spec}")
+            raise RigError(f"--env wants NAME=VALUE: {spec}")
+        if not sep:
+            raise RigError(f"--env wants NAME=VALUE: {spec} — a secret: "
+                           f"--env-secret {name}; a plain value from your "
+                           f'env: --env {name}="${name}"')
+        env[name] = value
+    return env
+
+
+def env_secrets_of(specs: list[str]) -> list[str]:
+    """--env-secret NAME's, each once."""
+    for spec in specs:
+        name, sep, _ = spec.partition("=")  # the value: not echoed
+        if not ENV_NAME.fullmatch(name):
+            raise RigError(f"--env-secret wants NAME: {name}")
         if sep:
-            settings[name] = value
-        else:
-            names.append(name)
-    return settings, names
+            raise RigError(f"--env-secret wants NAME, its value set at each "
+                           f"turn ({name}=... rig turn ...): {name}=…")
+    return list(dict.fromkeys(specs))
 
 
 def labels_of(specs: list[str]) -> dict[str, str]:
@@ -920,7 +931,7 @@ def start(args):
         raise RigError(f"session exists: {sdir.path}")
     tools = tools_of(args.tool, args.mcp)
     files = files_of(args.file)
-    settings, env = settings_of(args.env)
+    env, env_secrets = env_of(args.env), env_secrets_of(args.env_secret)
     labels = labels_of(args.label)
     system_prompt = args.system_prompt
     if system_prompt and not nonempty(system_prompt):
@@ -941,7 +952,7 @@ def start(args):
     session = Session(
         container=container, runner=args.runner, model=args.model,
         image=tag, image_id=image_id, variant=variant, tools=tools,
-        files=files, env=env, settings=settings, labels=labels,
+        files=files, env=env, env_secrets=env_secrets, labels=labels,
         system_prompt=system_prompt.read_text() if system_prompt else None,
         egress=egress, rig_revision=revision(),
         shim_sha256=hashlib.sha256(shim).hexdigest() if shim else None)
@@ -954,7 +965,7 @@ def start(args):
                    AUT_HOST, *flags("-e", assignments(PROXY_ENV))]
         docker("run", "-d", "--init", *AUT_LIMITS, "--name",
                session.container, *net,
-               *flags("-e", assignments(settings)), tag, "sleep", "infinity")
+               *flags("-e", assignments(env)), tag, "sleep", "infinity")
         resolve_image_tools(session.container, tools)
         put(session.container,
             session_files(adapter, system_prompt, tools, shim))
@@ -1014,7 +1025,8 @@ def turn(args):
                        "killed mid-turn); its adapter is stopped. The "
                        "conversation's state is unknown: stop this session, "
                        "start a new one")
-    names = pinned_credentials(session) + session.env
+    names = list(dict.fromkeys(pinned_credentials(session)
+                               + session.env_secrets))
     secrets = credentials(names, session.runner, session.runner_env)
     stage(session, out, args)
 
@@ -1205,11 +1217,14 @@ def parser():
     add = starting.add_argument
     add("--runner", required=True, help="runners/NAME, or a path to an adapter")
     add("--model", required=True, help="an id the runner accepts (its README)")
-    add("--env", action="append", default=[], metavar="NAME[=VALUE]",
-        help="NAME: a credential to forward beyond the runner's own, its "
-             "value redacted from outputs (the rig's README); NAME=VALUE: a "
-             "plain setting, in the container's env, recorded in "
-             "session.json, never redacted")
+    add("--env", action="append", default=[], metavar="NAME=VALUE",
+        help="a plain setting: in the container's env from the start, "
+             "recorded in session.json with its value, never redacted")
+    add("--env-secret", action="append", default=[], metavar="NAME",
+        help="a secret, e.g. a tool's API key: taken from your env at each "
+             "`rig turn`, into the agent CLI's for the turn; only its name "
+             "recorded, its value redacted from outputs — as the runner's "
+             "own credentials (the rig's README)")
     add("--label", action="append", default=[], metavar="KEY=VALUE",
         help="recorded in session.json, e.g. a matrix cell's factors; never "
              "reaches the container")

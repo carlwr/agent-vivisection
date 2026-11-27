@@ -205,8 +205,8 @@ class Session:
     tools: dict[str, Tool]
     # --file's: path in the work dir -> the host file or dir copied there
     files: dict[str, str] = field(default_factory=dict)
-    env: list[str]  # --env NAME's: credential names
-    settings: dict[str, str] = field(default_factory=dict)  # --env NAME=VALUE's
+    env: dict[str, str] = field(default_factory=dict)  # --env's
+    env_secrets: list[str] = field(default_factory=list)  # --env-secret's
     labels: dict[str, str] = field(default_factory=dict)  # --label's
     system_prompt: str | None  # --system-prompt's text
     turns: int = 0

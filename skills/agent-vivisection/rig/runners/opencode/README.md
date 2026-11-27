@@ -1,6 +1,6 @@
 # Runner: opencode
 
-opencode CLI (`opencode run`). Credentials follow the model's provider — name them at start, e.g. `rig start ... --model deepseek/deepseek-flash --env DEEPSEEK_API_KEY`.
+opencode CLI (`opencode run`). Credentials follow the model's provider — name them at start, e.g. `rig start ... --model deepseek/deepseek-flash --env-secret DEEPSEEK_API_KEY`.
 
 - the name the provider's SDK reads, which may not be the provider's own — `google/*`: `GOOGLE_GENERATIVE_AI_API_KEY`, not `GEMINI_API_KEY`; by reference: `GOOGLE_GENERATIVE_AI_API_KEY=$GEMINI_API_KEY rig turn ...`
 - `opencode models` takes either: it lists, it does not call

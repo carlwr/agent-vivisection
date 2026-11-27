@@ -49,7 +49,7 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
   - an MCP server: its `tools/call` requests, all its tools together — other methods pass uncounted
   - a call by the real binary's path: neither counted nor traced
 - `--system-prompt`: what each runner still adds — its README
-- credentials — the runner's own (its README), and `--env NAME`'s:
+- credentials — the runner's own (its README), and `--env-secret`'s:
   - read from the caller's env at each `rig turn`, not at start
   - values redacted from copied-out files; `turn.json` `.redacted` lists the files
   - a value too short to redact without garbling them: `rig turn` refuses

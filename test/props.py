@@ -219,9 +219,9 @@ sessions = st.builds(
     tools=st.dictionaries(plain, st.builds(Tool, sha256=..., active=...),
                           max_size=3),
     egress=st.none() | st.builds(Egress, allow=..., seen=...),
-    files=..., settings=..., labels=..., turns=..., runner_version=...,
-    rig_revision=..., shim_sha256=..., runner_env=..., credentials=...,
-    stopped=...)
+    files=..., env=..., env_secrets=..., labels=..., turns=...,
+    runner_version=..., rig_revision=..., shim_sha256=..., runner_env=...,
+    credentials=..., stopped=...)
 
 
 @settings(max_examples=200)
