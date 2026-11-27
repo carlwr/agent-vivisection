@@ -658,6 +658,33 @@ def egress(tmp, base, turn):
     check(gone.returncode != 0 and not left.strip(),
           "stop: sidecar and network removed")
 
+    s = SessionDir(tmp / "s18")
+    r = rig("start", s.path, *base, "--allow-host", "*:8000")
+    check(r.returncode == 0, "start: egress filter, `*`")
+    if r.returncode:
+        return
+    t = turn(s, r"""
+        import time
+        srv = subprocess.Popen(["/opt/rig/bin/python3", "-m", "http.server",
+                                "8000"], cwd="/tmp",
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+        for _ in range(50):  # the server's start, reached past the proxy
+            if sh("curl -s -o /dev/null -w '%{http_code}' "
+                  "http://localhost:8000/") == "200":
+                break
+            time.sleep(0.1)
+        print(sh("curl -s -p -o /dev/null -w '%{http_connect}' "
+                 "http://aut:8000/"))
+        srv.terminate()
+    """)
+    log = [json.loads(x) for x in t.dir.egress.read_text().splitlines()]
+    check(t.final.strip() == "403"
+          and [(x["host"], x["port"], x["allowed"]) for x in log]
+          == [("aut", 8000, False)],
+          "egress: `*` refuses a private address")
+    rig("stop", s.path)
+
     s = SessionDir(tmp / "s6")
     prompt = tmp / "open.py"
     prompt.write_text('print(sh("ls /sys/class/net; '

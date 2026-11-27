@@ -1255,8 +1255,9 @@ def parser():
         metavar="HOST[:PORT]",
         help="reachable over HTTPS beyond the runner's API hosts; HOST: a "
              "name; `.example.com`: the domain and its subdomains; `*`: "
-             "any, still logged; an IP address, IPv6 as [ADDR]; PORT: "
-             f"default {egress.HTTPS}")
+             "any public address, still logged — a private or local host "
+             "must be named; an IP address, IPv6 as [ADDR]; PORT: default "
+             f"{egress.HTTPS}")
     add("--open-network", action="store_true",
         help="no egress filter: the engine's network, unlogged")
 

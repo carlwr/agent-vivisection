@@ -107,14 +107,40 @@ def target(line: str) -> Request:
     return Request(method, host.strip("[]") or None, port_number(port))
 
 
-def destination(req: Request, rules: Iterable[Rule]
+def addresses(host: str, port: int) -> list[str]:
+    """The host's addresses, resolved; none if it has none."""
+    try:
+        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return []
+    return [str(info[4][0]) for info in found]
+
+
+def public(address: str) -> bool:
+    """Whether an address is globally reachable — not loopback, private,
+    link-local (cloud metadata), shared (CGNAT); an IPv4-mapped one by its
+    IPv4 address."""
+    ip = ipaddress.ip_address(address.partition("%")[0])  # no zone
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_global
+
+
+def destination(req: Request, rules: list[Rule],
+                resolve: Callable[[str, int], list[str]] = addresses
                 ) -> tuple[str, int] | None:
     """Where to tunnel the request to; None: refused — plain HTTP too, the
-    module's docstring says why."""
-    if req.method == "CONNECT" and req.host is not None \
-            and req.port is not None and allowed(req.host, req.port, rules):
-        return req.host, req.port
-    return None
+    module's docstring says why. A host only `*` admits: its first public
+    address, resolved here once — the one dialled, so a second lookup can't
+    swap in another."""
+    if req.method != "CONNECT" or req.host is None or req.port is None:
+        return None
+    host, port = req.host, req.port
+    if allowed(host, port, (r for r in rules if r.pattern != "*")):
+        return host, port
+    if not allowed(host, port, (r for r in rules if r.pattern == "*")):
+        return None
+    return next(((a, port) for a in resolve(host, port) if public(a)), None)
 
 
 def refuse(conn: socket.socket, status: str, why: str) -> None:

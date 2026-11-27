@@ -92,6 +92,7 @@ Copy-out — per turn, the adapter's out dir and the work dir, both the AUT's to
 - its proxy env: a sidecar running `lib/egress.py`, itself on the default network
 - allowed: HTTPS to the runner's API hosts (its adapter's `--info`) and `rig start --allow-host`'s — on port 443, another where a rule names it
 - refused: other hosts and ports (403), plain HTTP, names outside the session network (no DNS)
+- `--allow-host '*'`: resolved by the sidecar, public addresses only, the address checked the one dialled — the LAN, the engine's host (`host.docker.internal`), cloud metadata: only by a rule naming them
 - per turn: `egress.jsonl` — every request; `turn.json` `egress_denied` — refusals, by `host:port`
 - a refusal: the AUT reaching out (a download, a docs fetch), or its agent CLI's background traffic — seen hosts: runner READMEs
 - not closed: the allowed API hosts — an AUT holding its runner's credential can call the model API itself

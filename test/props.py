@@ -664,6 +664,44 @@ def egress_rule_syntax(text: str):
     assert 0 < r.port < 1 << 16 and r.pattern
 
 
+LOCAL = ["127.0.0.1", "10.1.2.3", "172.17.0.2", "192.168.1.1",
+         "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "::", "fd00::1",
+         "fe80::1%eth0", "::ffff:10.0.0.1", "::ffff:127.0.0.1"]
+
+
+@settings(max_examples=300)
+@given(hostnames, st.lists(st.sampled_from(LOCAL), max_size=3),
+       st.ip_addresses().filter(lambda a: a.is_global),
+       st.integers(1, 65535))
+def egress_star(host: str, local: list[str], address, port: int):
+    """A host only `*` admits: dialled at its first public address, as
+    resolved — none: refused; a host a rule names: as named, whatever its
+    addresses."""
+    star = [egress.rule(f"*:{port}")]
+    req = egress.Request("CONNECT", host, port)
+
+    def via(*found):
+        return lambda h, p: [*found] if (h, p) == (host, port) else []
+
+    assert egress.destination(req, star, via(*local)) is None
+    assert egress.destination(req, star, via(*local, str(address))) \
+        == (str(address), port)
+    named = [egress.rule(f"{host}:{port}"), *star]
+    assert egress.destination(req, named, via(*local)) == (host, port)
+
+
+def egress_star_literals():
+    """Under `*`, an IP address is checked as a name's: a local one
+    refused, by any spelling."""
+    star = [egress.rule("*")]
+    for host in ["127.0.0.1", "::ffff:127.0.0.1", "0:0:0:0:0:0:0:1",
+                 "169.254.169.254", "10.0.0.1"]:
+        req = egress.Request("CONNECT", host, 443)
+        assert egress.destination(req, star) is None, host
+    req = egress.Request("CONNECT", "1.1.1.1", 443)
+    assert egress.destination(req, star) == ("1.1.1.1", 443)
+
+
 def egress_rule_refusals():
     """Malformed rules: refused."""
     for text in ("", ".", "a:", "a:0", "a:65536", "a:x", "a:b:c", "::1",
@@ -905,7 +943,7 @@ if __name__ == "__main__":
                  transcript_lines,
                  egress_request_line, egress_connect, egress_rules,
                  egress_rule_addresses, egress_rule_syntax,
-                 egress_rule_refusals,
+                 egress_rule_refusals, egress_star, egress_star_literals,
                  session_merge, rate_interval, sign_test, markdown_table,
                  shim_cache, host_shim_smoke, shim_props):
         check(test)
