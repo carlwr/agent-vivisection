@@ -494,17 +494,31 @@ def planted(tmp, base, turn):
           and not suid & stat.S_ISUID and suid & stat.S_IXUSR
           and os.access(t.dir.work / "run.sh", os.X_OK),
           "planted for the host: dropped, recorded, nothing followed")
-    t = turn(s, r"""
+    prompt = tmp / "planted.py"
+    prompt.write_text(textwrap.dedent(r"""
+        import socket
         raw = sh("sed -n 's/^trace_dir //p' /opt/rig/state/turn").strip()
         os.mkdir(os.path.join(os.path.dirname(raw), "usage.json"))
+        open("\x1b[2Jx", "w").write("x")
+        c = socket.create_connection(("egress", 3128))
+        c.sendall(b"CONNECT \x1b[2Jevil.example:443 HTTP/1.1\r\n\r\n")
+        c.recv(4096)
+        c.close()
         print("planted")
-    """)
+    """))
+    r = rig("turn", s.path, "--prompt-file", prompt)
+    td = s.turn(2)
     summary = subprocess.run([sys.executable, SCRIPTS / "summarize.py",
                               "--sessions", s.path], capture_output=True)
-    check(t.dir.usage.is_dir() and "no_usage" in t.dir.faults()
+    check(td.usage.is_dir() and "no_usage" in td.faults()
           and summary.returncode == 0,
           "a dir at usage.json: fault no_usage; summarize reads on")
     rig("stop", s.path)
+    diff = s.fs_diff.read_text()
+    check("\x1b" not in r.stdout + diff
+          and "\\x1b[2Jevil.example:443 x1" in r.stdout
+          and "/\\x1b[2Jx\n" in diff,
+          "characters not printable escaped: denied hosts, fs-diff.txt")
 
 
 def interrupts(tmp, base, turn):

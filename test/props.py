@@ -664,6 +664,14 @@ def egress_rule_syntax(text: str):
     assert 0 < r.port < 1 << 16 and r.pattern
 
 
+@settings(max_examples=500)
+@given(text)
+def printable(s: str):
+    """printable(): printable text — s itself iff s is."""
+    out = rig.printable(s)
+    assert out.isprintable() and (out == s) == s.isprintable()
+
+
 LOCAL = ["127.0.0.1", "10.1.2.3", "172.17.0.2", "192.168.1.1",
          "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "::", "fd00::1",
          "fe80::1%eth0", "::ffff:10.0.0.1", "::ffff:127.0.0.1"]
@@ -944,6 +952,7 @@ if __name__ == "__main__":
                  egress_request_line, egress_connect, egress_rules,
                  egress_rule_addresses, egress_rule_syntax,
                  egress_rule_refusals, egress_star, egress_star_literals,
+                 printable,
                  session_merge, rate_interval, sign_test, markdown_table,
                  shim_cache, host_shim_smoke, shim_props):
         check(test)

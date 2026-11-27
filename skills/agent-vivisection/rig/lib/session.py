@@ -133,7 +133,8 @@ class SessionDir:
     def __init__(self, path: Path):
         self.path = path
         self.record = path / "session.json"  # Session
-        # paths the session changed in the container, the rig's own excluded
+        # paths the session changed in the container, the rig's own excluded;
+        # characters not printable escaped (rig.py printable)
         self.fs_diff = path / "fs-diff.txt"
 
     def exists(self) -> bool:

@@ -1106,6 +1106,13 @@ def turn(args):
     return rc
 
 
+def printable(text: str, keep: str = "") -> str:
+    """text, each character not printable — but `keep`'s — escaped (\\x1b,
+    \\u2028): an AUT's names can't drive a terminal."""
+    return "".join(c if c.isprintable() or c in keep
+                   else c.encode("unicode_escape").decode() for c in text)
+
+
 def pinned_credentials(session: Session) -> list[str]:
     """The runner's credential names: its alternatives resolve on the first
     turn, then hold for the session."""
@@ -1123,7 +1130,7 @@ def report(stats: TurnStats, dst: TurnDir[Path]) -> str:
     """`rig turn`'s line."""
     hosts = stats.egress_denied
     blocked = ", egress denied: " + ", ".join(
-        f"{h} x{c}" for h, c in hosts.items()) if hosts else ""
+        f"{printable(h)} x{c}" for h, c in hosts.items()) if hosts else ""
     cut = (f", interrupted by {signal.Signals(stats.interrupted).name}"
            if stats.interrupted else "")
     dropped = (f", copy-out dropped: {len(stats.dropped)}" if stats.dropped
@@ -1153,10 +1160,11 @@ def stop(args):
     session = load(sdir)
     diff = docker("diff", session.container, check=False)
     if diff is not None:  # else the container is gone already
-        # lines: "<A|C|D> PATH"
-        changed = [line for line in diff.splitlines()
-                   if not line[2:].startswith(str(ROOT))]
-        sdir.fs_diff.write_text("".join(line + "\n" for line in changed))
+        # lines: "<A|C|D> PATH" — a PATH with a newline splits its line
+        changed = [line for line in diff.split("\n")
+                   if line and not line[2:].startswith(str(ROOT))]
+        sdir.fs_diff.write_text("".join(printable(line) + "\n"
+                                        for line in changed))
         docker("rm", "-f", session.container)
     if session.egress:  # each may be missing: a start that failed early
         docker("rm", "-f", session.egress.proxy, check=False)
@@ -1351,8 +1359,8 @@ def main():
         p.error("-- ARGS: turn, run and exec only")
     try:
         return args.func(args)
-    except RigError as e:
-        sys.exit(f"rig: {e}")
+    except RigError as e:  # one may carry an AUT's names
+        sys.exit("rig: " + printable(str(e), keep="\n"))
 
 
 if __name__ == "__main__":
