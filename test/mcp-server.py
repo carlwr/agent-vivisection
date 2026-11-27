@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Self-test MCP server, stdio: tool `echo` returns its `text` — `raw`: its
-reply line not UTF-8, `\\xff` after the text; tool `exit` exits the server
-— a crash, as its client sees it. Its first stdout line is no JSON-RPC: a
-banner, as some servers print."""
+reply line not UTF-8, `\\xff` after the text; tool `env` returns its env's
+names, a line each; tool `exit` exits the server — a crash, as its client
+sees it. Its first stdout line is no JSON-RPC: a banner, as some servers
+print."""
 import json
+import os
 import sys
 
 TOOLS = [{"name": "echo", "description": "Return the text.",
@@ -11,6 +13,8 @@ TOOLS = [{"name": "echo", "description": "Return the text.",
                           "properties": {"text": {"type": "string"},
                                          "raw": {"type": "boolean"}},
                           "required": ["text"]}},
+         {"name": "env", "description": "List the env's names.",
+          "inputSchema": {"type": "object", "properties": {}}},
          {"name": "exit", "description": "Exit the server.",
           "inputSchema": {"type": "object", "properties": {}}}]
 
@@ -26,6 +30,9 @@ def result(method, params):
     if method == "tools/call":
         if params["name"] == "exit":
             sys.exit(3)
+        if params["name"] == "env":
+            text = "\n".join(sorted(os.environ))
+            return {"content": [{"type": "text", "text": text}]}
         args = params["arguments"]
         text = args.get("text", "") + ("\udcff" if args.get("raw") else "")
         return {"content": [{"type": "text", "text": text}]}

@@ -10,7 +10,8 @@ name the copy's. The turn's config, RIG_TURN's lines `KEY VALUE`:
                      unrecorded)
   max_invocations N  budget per trace dir and CLI name; past it, exit 127,
                      recorded refused (default 0: none)
-The env reaches the CLI as is.
+  unset NAME         NAME kept out of the CLI's env; a line each
+The env reaches the CLI as is, VIVI_* too, but for `unset` names.
 
 Env mode, elsewhere: built, or linked, under the CLI's name. The config by
 env, VIVI_* reaching neither the CLI nor its children: VIVI_REAL_BIN,
@@ -37,6 +38,7 @@ but for:
 - a script: the kernel hands its interpreter the real path, its $0
 - a signal in the shim's first microseconds, before its handlers: kills
   it before the CLI runs, untraced
+- the env, in rig mode: `unset` (above)
 
 Recording is best-effort: a trace dir it can't write leaves the CLI as it
 would run, unrecorded — its budget unkept.
@@ -84,6 +86,7 @@ extern char **environ;
 #define TURN_REAL "real"
 #define TURN_TRACE_DIR "trace_dir"
 #define TURN_MAX "max_invocations"
+#define TURN_UNSET "unset"
 
 /* the raw record, as lib/rawtrace.py's doc lays it out — its file names
  * (RT_*) rig.py's defines: an invocation's dir, its start's and end's
@@ -876,6 +879,38 @@ struct config {
   char **envp;
 };
 
+/* environ, without the entries `drop` picks */
+static char **env_without(bool (*drop)(const char *entry, const void *arg),
+                          const void *arg) {
+  size_t n = 0;
+  for (char **e = environ; *e; e++)
+    n++;
+  char **envp = alloc((n + 1) * sizeof *envp);
+  n = 0;
+  for (char **e = environ; *e; e++)
+    if (!drop(*e, arg))
+      envp[n++] = *e;
+  envp[n] = NULL;
+  return envp;
+}
+
+#ifdef RIG_TURN
+/* an entry of one of `names`, a NULL-terminated array */
+static bool named(const char *entry, const void *names) {
+  for (const char *const *n = names; *n; n++) {
+    size_t len = strlen(*n);
+    if (!strncmp(entry, *n, len) && (entry[len] == '=' || !entry[len]))
+      return true;
+  }
+  return false;
+}
+#else
+static bool configuring(const char *entry, const void *unused) {
+  (void)unused;
+  return !strncmp(entry, ENV_PREFIX, sizeof ENV_PREFIX - 1);
+}
+#endif
+
 /* After the CLI's exit: what its children write, until they idle, then
  * handed off. */
 static void drain(struct outputs *os) {
@@ -936,9 +971,12 @@ static struct config configure(int argc, char **argv) {
     invoked = exe;
   }
   c.name = base(invoked);
-  c.envp = environ;
-  size_t len;
+  size_t len = 0;
   char *turn = slurp(RIG_TURN, 1 << 20, &len), *save = NULL;
+  size_t lines = 1, unset_n = 0;
+  for (size_t i = 0; i < len; i++)
+    lines += turn[i] == '\n';
+  const char **unset = alloc((lines + 1) * sizeof *unset);
   for (char *line = turn ? strtok_r(turn, "\n", &save) : NULL; line;
        line = strtok_r(NULL, "\n", &save)) {
     char *value = strchr(line, ' ');
@@ -956,8 +994,12 @@ static struct config configure(int argc, char **argv) {
       *path++ = '\0';
       if (!strcmp(value, c.name))
         c.real = path;
+    } else if (!strcmp(line, TURN_UNSET) && *value) {
+      unset[unset_n++] = value;
     }
   }
+  unset[unset_n] = NULL;
+  c.envp = env_without(named, unset);
 #else
   const char *named = getenv(ENV_NAME);
   c.name = named && *named ? named : base(invoked);
@@ -965,15 +1007,7 @@ static struct config configure(int argc, char **argv) {
   c.trace_dir = getenv(ENV_TRACE_DIR);
   const char *cap = getenv(ENV_MAX);
   c.cap = cap ? strtol(cap, NULL, 10) : 0;
-  int n = 0;
-  for (char **e = environ; *e; e++)
-    n++;
-  c.envp = alloc((n + 1) * sizeof *c.envp);
-  n = 0;
-  for (char **e = environ; *e; e++)
-    if (strncmp(*e, ENV_PREFIX, sizeof ENV_PREFIX - 1))
-      c.envp[n++] = *e;
-  c.envp[n] = NULL;
+  c.envp = env_without(configuring, NULL);
 #endif
   if (c.trace_dir && !*c.trace_dir)
     c.trace_dir = NULL;

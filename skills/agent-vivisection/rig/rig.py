@@ -534,14 +534,15 @@ def real_path(name: str, tool: Tool) -> PurePosixPath:
 
 def turn_config(tools: dict[str, Tool],
                 out: TurnDir[PurePosixPath] | None = None,
-                cap: int = 0) -> bytes:
+                cap: int = 0, hidden: Iterable[str] = ()) -> bytes:
     """The shim's config (TURN; shim.c's header): each active CLI's real
-    binary; a turn's trace dir and budget."""
+    binary; a turn's trace dir and budget, the names kept from its CLIs."""
     lines = [f"real {name} {real_path(name, tool)}"
              for name, tool in tools.items()
              if tool.kind == "tool" and tool.active]
     if out is not None:
         lines += [f"trace_dir {out.raw_trace}", f"max_invocations {cap}"]
+    lines += [f"unset {name}" for name in hidden]
     return "".join(line + "\n" for line in lines).encode()
 
 
@@ -638,25 +639,25 @@ def json_strings(text: str) -> list[str]:
     return found
 
 
-def mcp_map(session, out, cap):
+def mcp_map(session, out, cap, hidden):
     """The turn's MCP servers, each behind mcp-proxy, as {name: {command,
-    args}}; adapters translate it."""
+    args}}; adapters translate it. `hidden`: names kept from their env."""
     def proxied(name):
         return [*PY[1:], LIB / "mcp-proxy.py", "--name", name,
                 "--trace", out.mcp_trace, "--cap", cap,
-                "--", TOOLS / name]
+                *flags("--unset", hidden), "--", TOOLS / name]
 
     return {name: {"command": PY[0], "args": list(map(str, proxied(name)))}
             for name in session.active("mcp")}
 
 
-def stage(session, out, args):
+def stage(session, out, args, hidden):
     """Copy the turn's inputs in: the shim's config, the MCP map, the
-    prompt."""
+    prompt. `hidden`: credentials kept from the tools under test."""
     cap = args.max_invocations
-    mcp = {} if args.no_tools else mcp_map(session, out, cap)
+    mcp = {} if args.no_tools else mcp_map(session, out, cap, hidden)
     put(session.container, {
-        TURN: (turn_config(session.tools, out, cap), 0o644),
+        TURN: (turn_config(session.tools, out, cap, hidden), 0o644),
         MCP_MAP: (json.dumps(mcp).encode(), 0o644),
         PROMPT: (args.prompt_file.read_bytes(), 0o644),
     })
@@ -1025,10 +1026,13 @@ def turn(args):
                        "killed mid-turn); its adapter is stopped. The "
                        "conversation's state is unknown: stop this session, "
                        "start a new one")
-    names = list(dict.fromkeys(pinned_credentials(session)
-                               + session.env_secrets))
+    runner_names = pinned_credentials(session)
+    names = list(dict.fromkeys(runner_names + session.env_secrets))
     secrets = credentials(names, session.runner, session.runner_env)
-    stage(session, out, args)
+    # kept from the tools under test: the runner's credentials, but those
+    # --env-secret names too
+    stage(session, out, args, [n for n in runner_names
+                               if n not in session.env_secrets])
 
     t0 = time.monotonic()
     rc, interrupted = run_adapter(session, out, names, args)
@@ -1222,9 +1226,10 @@ def parser():
              "recorded in session.json with its value, never redacted")
     add("--env-secret", action="append", default=[], metavar="NAME",
         help="a secret, e.g. a tool's API key: taken from your env at each "
-             "`rig turn`, into the agent CLI's for the turn; only its name "
-             "recorded, its value redacted from outputs — as the runner's "
-             "own credentials (the rig's README)")
+             "`rig turn`, into the agent CLI's and its tools' for the turn; "
+             "only its name recorded, its value redacted from outputs — as "
+             "the runner's own credentials, which reach tools only when "
+             "named here too (the rig's README)")
     add("--label", action="append", default=[], metavar="KEY=VALUE",
         help="recorded in session.json, e.g. a matrix cell's factors; never "
              "reaches the container")

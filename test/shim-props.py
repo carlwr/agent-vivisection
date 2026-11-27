@@ -739,14 +739,16 @@ def observe(sc: Scenario, tmp: Path, shimmed: bool) -> dict[str, Any]:
     installed, args = command(sc)
     seen_log, read_log = tmp / "seen", tmp / "read"
     env = {**os.environ, "SEEN_LOG": str(seen_log), "READ_LOG": str(read_log),
-           "PLAN": json.dumps({"ops": sc.plan.ops, "end": sc.plan.end})}
+           "PLAN": json.dumps({"ops": sc.plan.ops, "end": sc.plan.end}),
+           "RIG_CUT": "cut-me", "RIG_CUT_KEPT": "keep-me"}
     trace = tmp / ("trace" if sc.recorded else "ro/trace")
     argv, exe = [b"cli", *args], installed
     if sc.installed:  # the caller's own, direct too: passed through
         env["VIVI_TRACE_DIR"] = str(tmp / "elsewhere")
     if shimmed and sc.installed:
         Path(INSTALLED["turn"]).write_text(f"real cli {REAL}\n"
-                                           f"trace_dir {trace}\n")
+                                           f"trace_dir {trace}\n"
+                                           "unset RIG_CUT\n")
         exe = str(CLI_DIR / "bin-shim/cli")
     elif shimmed:
         argv, exe = [*SHIM, *args], None
@@ -835,6 +837,8 @@ DEVIATIONS = [
     Deviation("stdout and stderr",
               ("status", "out.", "stdin.rest", "cli.read"), write_error),
     Deviation("a script", ("cli.argv",), lambda sc, d, s: d[1:] == s[1:]),
+    Deviation("the env, in rig mode", ("cli.env.RIG_CUT",),
+              lambda sc, d, s: sc.installed and d == b"cut-me" and s is None),
     Deviation("a script", ("out.",), lambda sc, d, s: sc.cli == "script"
               and s.replace(b"/real/cli", b"/bin/cli") == d),
 ]

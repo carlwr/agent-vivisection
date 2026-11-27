@@ -83,6 +83,7 @@ Copy-out — per turn, the adapter's out dir and the work dir, both the AUT's to
 - a CLI run through the shim as without it, but for what `shim.c`'s header lists
 - MCP servers through its agent CLI only — launched via `lib/mcp-proxy.py`, binaries off PATH
 - its runner's credentials — the agent CLI runs as the AUT's user (redaction: Usage, above)
+  - its tools — CLIs, MCP servers — start without them, but for those `--env-secret` names too: a speed bump, not a wall — the same user reads the agent's `/proc/PID/environ` and credential files (codex: `auth.json`)
 
 ## Network
 

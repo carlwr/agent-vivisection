@@ -227,6 +227,7 @@ def main(tmp):
     work_files(tmp, base, turn)
     egress(tmp, base, turn)
     alternatives(tmp, base, turn)
+    reach(tmp, base, turn)
     exec_cmd()
     proxy_death()
     refusals(tmp, base, s2)
@@ -320,7 +321,8 @@ def shim_fidelity(tmp, base, turn):
     """The CLI runs as its caller would run it: stdin read only as far as
     the CLI reads — a `while read` loop around it, a slow producer, a
     partial reader; SIGPIPE; signals forwarded, a death by one re-raised;
-    argv[0] its name, its env the caller's; odd argv bytes; a closed
+    argv[0] its name, its env the caller's (credentials: reach()); odd
+    argv bytes; a closed
     stdout; a directory as stdin; a call running past the turn."""
     s = SessionDir(tmp / "s9")
     tools = [x for t in ("stat", "head", "yes", "sleep", "env")
@@ -342,8 +344,9 @@ def shim_fidelity(tmp, base, turn):
                        "'sleep 30'; do sleep 0.05; done; kill $p; wait $p; "
                        "echo $?; ps -eo args | grep -cx 'sleep 30'"),
             ("argv0", "stat --bogus-0451 2>&1 | head -n 1"),
-            ("env", "diff <(env | grep -v ^_=) <(/usr/bin/env | grep -v ^_=)"
-                    " && echo same"),
+            ("env", "diff <(env | grep -v ^_=) <(/usr/bin/env | grep -v -e "
+                    "^_= -e ^RIG_TEST_SECRET=) && /usr/bin/env | grep -c "
+                    "^RIG_TEST_SECRET="),
             ("badarg", "stat $'\\xff' >/dev/null 2>&1; echo $?"),
             ("closed", "stat -c %n / >&-; echo $?"),
             ("dirin", "stat -L -c %F /dev/stdin < /; echo $?"),
@@ -372,8 +375,9 @@ def shim_fidelity(tmp, base, turn):
                   for x in by.get("sleep", [])),
           "signals: forwarded to the CLI, its death recorded and re-raised")
     check(out.get("argv0", "").startswith("stat: ")
-          and out.get("env") == "same\n",
-          "the CLI's argv[0] is its name; its env the caller's")
+          and out.get("env") == "1\n",
+          "the CLI's argv[0] is its name; its env the caller's, but the "
+          "runner's credential")
     check(out.get("badarg") == "1\n" and any(
               x["argv"] == ["stat", "\ufffd"] for x in by.get("stat", [])),
           "argv: invalid UTF-8 replaced in the record, the CLI run")
@@ -695,6 +699,37 @@ def alternatives(tmp, base, turn):
           and "RIG_TEST_SECRET" in r.stderr,
           "turn refuses: a credential too short to redact")
     rig("stop", s.path)
+
+
+def reach(tmp, base, turn):
+    """The runner's credentials reach the agent CLI, not its tools — CLIs,
+    MCP servers — unless --env-secret names them too; --env-secret's reach
+    all."""
+    names = ["RIG_TEST_EXTRA", "RIG_TEST_SECRET"]
+    also = ["--env-secret", "RIG_TEST_SECRET"]
+    for sname, extra, tools in (("s15", [], ["RIG_TEST_EXTRA"]),
+                                ("s16", also, names)):
+        s = SessionDir(tmp / sname)
+        r = rig("start", s.path, *base, "--tool", "env",
+                "--mcp", f"echo={T / 'mcp-server.py'}",
+                "--env-secret", "RIG_TEST_EXTRA", *extra)
+        check(r.returncode == 0, f"start: credential reach, {sname}")
+        if r.returncode:
+            continue
+        t = turn(s, f"""
+            names = {names!r}
+            cli = [x.partition("=")[0] for x in sh("env").splitlines()]
+            print(json.dumps({{
+                "own": [n for n in names if n in os.environ],
+                "cli": [n for n in names if n in cli],
+                "mcp": [n for n in names
+                        if n in mcp("echo", "env").splitlines()]}}))
+        """)
+        seen = json.loads(t.final)
+        check(t.rc == 0 and seen == {"own": names, "cli": tools,
+                                     "mcp": tools},
+              f"credentials reach tools: {', '.join(tools)}")
+        rig("stop", s.path)
 
 
 def exec_cmd():

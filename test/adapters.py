@@ -174,7 +174,7 @@ def deepseek(tmp):
                                           (r"printf '\267x'", 0)],
           "commands.py: the transcript's bash commands")
     functions = [f["function"]["name"] for f in api.requests[0]["tools"]]
-    check(functions == ["bash", "echo__echo", "echo__exit"],
+    check(functions == ["bash", "echo__echo", "echo__env", "echo__exit"],
           "functions: bash, MCP tools as <server>__<tool>")
     check([r["content"] for r in log[0]["tool_results"]]
           == ["hi", "yo", "ERROR: unknown tool 'nope'", "\ufffdx"],

@@ -6,7 +6,8 @@ Exits with the server — its status; killed by signal N: 128+N — so its
 client sees the server's exit, a crash too; the server dies with it, killed
 outright too.
 
-Usage: mcp-proxy.py --name NAME --trace FILE [--cap N] -- SERVER [ARGS...]
+Usage: mcp-proxy.py --name NAME --trace FILE [--cap N] [--unset NAME]...
+                    -- SERVER [ARGS...]
 
 Record: mcp-trace.schema.json, beside this file. Server stderr:
 FILE.NAME.stderr.
@@ -55,6 +56,8 @@ def main() -> NoReturn:
     p.add_argument("--trace", required=True)
     p.add_argument("--cap", type=int, default=0,
                    help="tool-call budget; 0: none")
+    p.add_argument("--unset", action="append", default=[], metavar="NAME",
+                   help="kept out of the server's env")
     p.add_argument("server", nargs="+")
     args = p.parse_args()
     lock = threading.Lock()
@@ -75,8 +78,10 @@ def main() -> NoReturn:
     # Popen first, on the main thread: PDEATHSIG watches the thread that
     # forks, and preexec_fn is unsafe once threads run
     with open(f"{args.trace}.{args.name}.stderr", "ab") as err:
+        unset = set(map(os.fsencode, args.unset))
+        env = {k: v for k, v in os.environb.items() if k not in unset}
         server = subprocess.Popen(args.server, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=err,
+                                  stdout=subprocess.PIPE, stderr=err, env=env,
                                   preexec_fn=proc.dies_with_parent())
     to_server, from_server = server.stdin, server.stdout
     assert to_server and from_server  # PIPEs
