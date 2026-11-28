@@ -5,9 +5,7 @@ _An **[agent skill]** for studying how AI agents use CLIs and stdio [MCP servers
 > [!NOTE]
 > This README file is [written by me, Carl, a human developer](#ref_human-readme).
 
-Your agent that uses the skill is called the _orchestrator_. It runs other agents (_"agents under test"_; **AUT**s) through _runners_ in containers and hands them a CLI or an _MCP server_. These will be instrumented so that all[^tracing] invocations by the AUTs are logged (_"tracing"_).
-
-A _runner_ is an agentic tool that is run in a container. The skill supports [_Claude Code_][claude runner], [_Codex_][codex runner] and [`opencode`][opencode runner]. A custom runner referred to as `deepseek`[^deepseek] is also available.
+Your agent that uses the skill is called the _orchestrator_. It runs other agents (_"agents under test"_; **AUT**s) through [runners](#ref_runners) (e.g. [_Claude Code_][claude runner]) in containers and hands them a CLI or an _MCP server_. These will be instrumented so that all[^tracing] invocations by the AUTs are logged (_"tracing"_).
 
 The _orchestrator_ runs a multitude of AUT sessions ("a _study_"), possibly while varying different factors. It collects statistics from the sessions and reports back.
 
@@ -131,6 +129,42 @@ _See the [existing modes][modes] for inspiration / examples._
 
 If you add a mode you should probably do so in a [clone of the skill repo](#ref_install-by-cloning) - with other installation methods, the new mode likely won't persist over a skill update.
 
+<a name="ref_runners"></a>
+
+## Runners
+
+A _runner_ is an agentic tool that is run in a container[^non-container-runner].
+
+The skill has the following built-in runners:
+
+- [_Claude Code_][claude runner]
+- [_Codex_][codex runner]
+- [`opencode`][opencode runner]
+- [`deepseek`][deepseek runner]
+  - A small custom runner: a minimal agent loop with a `bash` tool that also handles MCP servers. It calls the _DeepSeek_ chat-completions API directly which allows avoiding system prompts and also allows the _orchestrator_ to access reasoning traces.
+- the [_subagent runner_][subagent runner doc] <a name="ref_subagent-runner"></a>
+  - A runner where the AUT is a subagent of the orchestrator. It is mainly intended for skill development and simple self-tests. It runs directly on the host[^non-container-runner].
+
+A runner (except the special _[subagent runner]_) is defined by two files in a subdir of [`skills/agent-vivisection/rig/runners/`][runners], e.g.:
+
+```sh
+$ tree skills/agent-vivisection/rig/runners/claude/
+
+# skills/agent-vivisection/rig/runners/claude/
+# ├── adapter.py
+# └── README.md
+```
+
+### Adding a new runner
+
+- create `skills/agent-vivisection/rig/runners/NAME/`
+- add a `README.md` and implement `adapter.py`
+  - implementation/contract: see [`rig/README.md`][rig runners], and the [existing `adapter.py` files][runners] for examples
+- (optional:) add test in a new dir [`test/fixtures/NAME/`][fixtures]
+- run `cd skills/agent-vivisection/ && rig/rig.py build`
+
+If you add a runner you should probably do so in a [clone of the skill repo](#ref_install-by-cloning) - with other installation methods, the new runner likely won't persist over a skill update.
+
 ## Model use, cost and credentials
 
 Using models incurs API use costs, or draws from subscription limits.
@@ -211,11 +245,17 @@ Note that any model server-side tools, including any that make remote requests (
 
 Traces[^tracing] are stripped of values matching known _secrets_ that the rig has passed into the container (runner credentials and any `rig/rig.py start --env-secret NAME ...`).
 
+The in-container working dir filetree is copied back to the host. Symlinks leading out of the target dir are dropped. _Any executable permissions are kept._
+
+The _orchestrator_ may want to run code, commands or executables that originate from an AUT container, e.g. for scoring/grading purposes. The skill instructs the _orchestrator_ to then use a throw-away container for such execution. The `rig exec` subcommand is available for this purpose.
+
 ### Supply chain
 
 Containers use the [`debian:trixie-slim`] base image (unpinned).
 
 Additional Debian packages are fetched from the official Debian package repository.
+
+The in-container _runner_ (e.g. _Claude Code_) is installed (unpinned) from a tarball or install script URL set in [`skills/agent-vivisection/rig/runners/NAME/`][runners].
 
 <a name="ref_human-readme"></a>
 
@@ -233,8 +273,6 @@ Similarly, [agents were not allowed](./AGENTS.md) to edit [`SECURITY.md`](./SECU
 
 [^tracing]: A _shim_/proxy for the CLI/MCP is used in the container to enable tracing. The underlying CLI/MCP is somewhat hidden, but the AUT might still find it and use it directly. From experience, the _orchestrator_ tends to discover that (and a built-in heuristic helps it to) and then won't use such runs when calculating statistics.
 
-[^deepseek]: A [small custom runner][deepseek runner] built into the rig: a minimal agent loop with a `bash` tool that also handles MCP servers. It calls the _DeepSeek_ chat-completions API directly which allows avoiding system prompts and also gives access to reasoning traces.
-
 [^non-container-runner]: The _[subagent runner]_ is a special custom runner that runs, together with its AUT, directly on the host - _not_ in a container. Isolation aspects will be poor.
 
 <!-- internal links -->
@@ -246,12 +284,15 @@ Similarly, [agents were not allowed](./AGENTS.md) to edit [`SECURITY.md`](./SECU
 [codex runner]: skills/agent-vivisection/rig/runners/codex/README.md
 [opencode runner]: skills/agent-vivisection/rig/runners/opencode/README.md
 [deepseek runner]: skills/agent-vivisection/rig/runners/deepseek/README.md
+[subagent runner doc]: skills/agent-vivisection/subagent-runner.md
 [rig]: skills/agent-vivisection/rig/README.md
 [runners]: skills/agent-vivisection/rig/runners/
 [modes]: skills/agent-vivisection/modes/
 [task mode]: skills/agent-vivisection/modes/task.md
 [campaign mode]: skills/agent-vivisection/modes/campaign.md
 [exam mode]: skills/agent-vivisection/modes/exam.md
+[rig runners]: skills/agent-vivisection/rig/README.md#runners
+[fixtures]: test/fixtures/
 
 <!-- external links -->
 
