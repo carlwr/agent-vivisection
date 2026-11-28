@@ -50,5 +50,4 @@ ARG OPENCODE_VERSION=latest
 RUN curl -fsSL https://opencode.ai/install \
     | bash -s -- --no-modify-path $([ "$OPENCODE_VERSION" = latest ] || echo --version "$OPENCODE_VERSION")
 
-ENV PATH=/home/user/.local/bin:/home/user/.opencode/bin:$PATH \
-    DISABLE_AUTOUPDATER=1
+ENV PATH=/home/user/.local/bin:/home/user/.opencode/bin:$PATH

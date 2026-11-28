@@ -300,14 +300,18 @@ def auth(tmp):
     claude, codex, opencode = (adapter(n) for n in
                                ("claude", "codex", "opencode"))
     unset = {claude.KEY: "", claude.TOKEN: "", codex.KEY: "",
-             codex.LOGIN: "", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": ""}
+             codex.LOGIN: "", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "",
+             "DISABLE_AUTOUPDATER": ""}
     with mock.patch.dict(os.environ, {**unset, claude.KEY: "k"}):
         keyed = claude.command(plain_turn(tmp / "c1"))
+        pinned = os.environ["DISABLE_AUTOUPDATER"]
     with mock.patch.dict(os.environ, {**unset, claude.TOKEN: "t"}):
         tokened = claude.command(plain_turn(tmp / "c2"))
         memory = os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]
-    check("--bare" in keyed and "--bare" not in tokened and memory == "1",
-          "claude: an API key runs --bare; a token without, auto-memory off")
+    check("--bare" in keyed and "--bare" not in tokened and memory == "1"
+          and pinned == "1",
+          "claude: an API key runs --bare; a token without, auto-memory off; "
+          "the autoupdater off")
 
     now = time.time()
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", time.gmtime(now))

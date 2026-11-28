@@ -26,6 +26,7 @@ def command(turn: runner.Turn) -> list[str]:
     else:
         bare = []
         os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+    os.environ["DISABLE_AUTOUPDATER"] = "1"  # the image's build is the one run
     cmd = ["claude", "-p", *bare, "--model", turn.model,
            "--output-format", "stream-json", "--verbose",
            "--setting-sources", "", "--strict-mcp-config",
