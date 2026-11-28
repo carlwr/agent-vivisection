@@ -407,11 +407,20 @@ def files_of(specs: list[str]) -> dict[str, str]:
     return files
 
 
+def not_a_name(flag: str, want: str) -> RigError:
+    """A refusal of an argument that is no variable name — not echoed: it
+    may be a secret's value, passed in its name's place."""
+    return RigError(f"{flag} wants {want}; got no variable name (not shown: "
+                    "it may be a value)")
+
+
 def env_of(specs: list[str]) -> dict[str, str]:
     """--env NAME=VALUE's, by name."""
     env: dict[str, str] = {}
     for spec in specs:
         name, sep, value = spec.partition("=")
+        if not (sep or ENV_NAME.fullmatch(name)):
+            raise not_a_name("--env", "NAME=VALUE")
         if not ENV_NAME.fullmatch(name):
             raise RigError(f"--env wants NAME=VALUE: {spec}")
         if not sep:
@@ -427,7 +436,7 @@ def env_secrets_of(specs: list[str]) -> list[str]:
     for spec in specs:
         name, sep, _ = spec.partition("=")  # the value: not echoed
         if not ENV_NAME.fullmatch(name):
-            raise RigError(f"--env-secret wants NAME: {name}")
+            raise not_a_name("--env-secret", "NAME")
         if sep:
             raise RigError(f"--env-secret wants NAME, its value set at each "
                            f"turn ({name}=... rig turn ...): {name}=…")

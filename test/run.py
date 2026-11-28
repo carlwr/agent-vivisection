@@ -910,7 +910,8 @@ def refusals(tmp, base, existing):
              (["--tool", f"n={tmp / 'noshebang'}"], "nor a #! script"),
              (["--env", "RIG_TEST_EXTRA"], "--env-secret RIG_TEST_EXTRA"),
              (["--env-secret", "X=value-0451"], "its value set at each turn"),
-             (["--env-secret", "1X"], "--env-secret wants NAME"),
+             (["--env-secret", "sk-value-0451"], "--env-secret wants NAME"),
+             (["--env", "sk-value-0451"], "--env wants NAME=VALUE"),
              (["--allow-host", "aut:x"], "not HOST[:PORT]")]
     for args, msg in cases:
         r = rig("start", tmp / "neg", *base, *args)
