@@ -97,6 +97,9 @@ def collect(events: list[Any], turn: runner.Turn
     )
 
 
+RUNNER = runner.Runner(
+    credentials=credentials, hosts=hosts, version=["opencode", "--version"],
+    turn=runner.cli(command, collect))
+
 if __name__ == "__main__":
-    runner.main(credentials, ["opencode", "--version"], command, collect,
-                hosts)
+    runner.main(RUNNER)

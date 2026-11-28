@@ -33,7 +33,7 @@ import floor  # noqa: F401  # first: the version guard
 import egress
 import rawtrace
 import tracelog
-from runner import TIMED_OUT, WORK, Info, Interrupted, interruptible
+from runner import RUNNERS, TIMED_OUT, WORK, Info, Interrupted, interruptible
 from session import (
     Credential,
     Dropped,
@@ -354,7 +354,7 @@ def find_adapter(runner):
     if "/" in runner:
         adapter = Path(runner)
     else:
-        adapter = RIG / "runners" / runner / "adapter.py"
+        adapter = RUNNERS / runner / "adapter.py"
     if not adapter.is_file():
         raise RigError(f"unknown runner: {runner}")
     return adapter

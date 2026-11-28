@@ -13,7 +13,6 @@ import subprocess
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,7 +22,8 @@ from typing import Any, Literal
 import runner
 from runner import Usage, dig
 
-API = "https://api.deepseek.com/v1/chat/completions"
+API_HOST = "api.deepseek.com"
+API = f"https://{API_HOST}/v1/chat/completions"
 KEY = "DEEPSEEK_API_KEY"
 CLIP = 16000  # tool-result bytes returned to the model
 # usage.json's stop: why the model calls stopped (README)
@@ -357,11 +357,7 @@ def history(turn: runner.Turn, saved: Path) -> list[dict[str, Any]]:
     return messages
 
 
-def main() -> int:
-    host = urllib.parse.urlsplit(API).hostname
-    assert host  # API: a constant URL
-    turn = runner.receive([KEY], "chat-completions API (stdlib adapter)",
-                          [host])
+def take(turn: runner.Turn) -> int:
     opts = options(turn.extra)
     key = os.environ.get(KEY) or runner.die(f"{KEY} not set")
     deadline = time.monotonic() + turn.timeout
@@ -385,5 +381,9 @@ def main() -> int:
     return exit_code(stop, sig)
 
 
+RUNNER = runner.Runner(
+    credentials=[KEY], hosts=[API_HOST],
+    version="chat-completions API (stdlib adapter)", turn=take)
+
 if __name__ == "__main__":
-    sys.exit(main())
+    runner.main(RUNNER)

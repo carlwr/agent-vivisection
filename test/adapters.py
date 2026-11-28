@@ -3,8 +3,9 @@
 adapters' `collect` against recorded turns, and the deepseek adapter's agent
 loop against a scripted API.
 
-Also: each adapter's auth choice, and --info's credential names and API
-hosts; scripts/commands.py reading each runner's transcripts.
+Also: each runner dir's RUNNER; each adapter's auth choice, and --info's
+credential names and API hosts; scripts/commands.py reading each runner's
+transcripts.
 
 Fixtures: fixtures/<runner>/turn-N/, recorded turns as the rig copied them
 out — the transcript, and final.txt and usage.json as the adapter made them.
@@ -26,7 +27,7 @@ import sys
 import tempfile
 import time
 import urllib.error
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -63,6 +64,26 @@ def adapter(name):
 
 
 commands = script(SCRIPTS / "commands.py", "commands")
+
+
+def runners(tmp):
+    """Each runner dir: an adapter defining RUNNER, and a README; a module
+    without one refused, by its path."""
+    found = sorted(runner.RUNNERS.glob("*/adapter.py"))
+    check(len(found) >= 4
+          and all(isinstance(runner.load(a), runner.Runner)
+                  and (a.parent / "README.md").is_file() for a in found),
+          "runners/*: adapter.py defines RUNNER; README.md beside it")
+    bare = tmp / "bare" / "adapter.py"
+    bare.parent.mkdir(parents=True)
+    bare.write_text("RUNNER = {}\n")
+    try:
+        runner.load(bare)
+        refused = ""
+    except TypeError as e:
+        refused = str(e)
+    check(str(bare) in refused, "an adapter without a Runner: TypeError, "
+          "naming it")
 
 
 def recorded(tmp):
@@ -153,7 +174,8 @@ def deepseek_turn(tmp, api, n=1, extra=()):
             mock.patch("urllib.request.urlopen", api.urlopen), \
             mock.patch("time.sleep"), \
             mock.patch("sys.stderr", io.StringIO()):  # its error reports
-        rc = adapter("deepseek").main()
+        r = adapter("deepseek").RUNNER
+        rc = r.turn(runner.receive(r))
     return rc, out
 
 
@@ -239,14 +261,14 @@ def plain_turn(tmp, model="m"):
                        system_prompt=None, mcp={}, extra=[])
 
 
-def info(env, hosts, model):
-    """--info's JSON, as `runner.receive` prints it."""
+def info(r, model):
+    """--info's JSON, as `runner.receive` prints it; the version not run."""
     buf = io.StringIO()
     argv = ["adapter", "--info", "--model", model]
     with mock.patch.object(sys, "argv", argv), \
             mock.patch.object(sys, "stdout", buf):
         try:
-            runner.receive(env, "v", hosts)
+            runner.receive(replace(r, version="v"))
         except SystemExit:
             pass
     return json.loads(buf.getvalue())
@@ -294,10 +316,9 @@ def auth(tmp):
           and written.stat().st_mode & 0o777 == 0o600,
           "codex: a ChatGPT login copied in; one due for refresh refused")
 
-    shown = info([[claude.KEY, claude.TOKEN]], claude.HOSTS, "haiku")
-    routed = info(opencode.credentials, opencode.hosts,
-                  "deepseek/deepseek-flash")
-    free = info(opencode.credentials, opencode.hosts, "opencode/big-pickle")
+    shown = info(claude.RUNNER, "haiku")
+    routed = info(opencode.RUNNER, "deepseek/deepseek-flash")
+    free = info(opencode.RUNNER, "opencode/big-pickle")
     check(shown["env"] == [[claude.KEY, claude.TOKEN]]
           and shown["hosts"] == ["api.anthropic.com"]
           and routed["hosts"] == ["models.opencode.ai", "api.deepseek.com"]
@@ -307,6 +328,7 @@ def auth(tmp):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rig-adapters-") as d:
+        runners(Path(d) / "runners")
         recorded(Path(d) / "recorded")
         deepseek(Path(d) / "deepseek")
         auth(Path(d) / "auth")

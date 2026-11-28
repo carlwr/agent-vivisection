@@ -101,10 +101,12 @@ Copy-out — per turn, the adapter's out dir and the work dir, both the AUT's to
 
 ## Runners
 
-`runners/<name>/adapter.py`, run inside the container.
+A runner is a dir, `runners/<name>/`:
 
-- the contract — arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`
-- per-runner auth, models, pass-through `-- ARGS` and caveats: `runners/<name>/README.md`
+- `adapter.py`, run inside the container — it defines `RUNNER`, a `Runner`
+- `README.md`: its auth, models, pass-through `-- ARGS` and caveats
+
+The contract — `Runner`, arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`. `rig start --runner PATH`: an adapter outside `runners/`, alike.
 
 ## usage.json
 

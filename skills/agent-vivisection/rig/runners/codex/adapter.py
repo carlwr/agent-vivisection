@@ -136,6 +136,9 @@ def collect(events: list[Any], turn: runner.Turn
     )
 
 
+RUNNER = runner.Runner(
+    credentials=[[KEY, LOGIN]], hosts=HOSTS, version=["codex", "--version"],
+    turn=runner.cli(command, collect))
+
 if __name__ == "__main__":
-    runner.main([[KEY, LOGIN]], ["codex", "--version"], command, collect,
-                HOSTS)
+    runner.main(RUNNER)
