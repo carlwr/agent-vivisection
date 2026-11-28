@@ -103,10 +103,10 @@ Copy-out — per turn, the adapter's out dir and the work dir, both the AUT's to
 
 A runner is a dir, `runners/<name>/`:
 
-- `adapter.py`, run inside the container — it defines `RUNNER`, a `Runner`
+- `adapter.py`, run inside the container — it defines `RUNNER`, a `Runner`: its agent CLI's `Install` among its fields
 - `README.md`: its auth, models, pass-through `-- ARGS` and caveats
 
-The contract — `Runner`, arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`. `rig start --runner PATH`: an adapter outside `runners/`, alike.
+A new or changed runner: `rig build` installs its CLI (Image, below). The contract — `Runner`, arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`. `rig start --runner PATH`: an adapter outside `runners/`, alike — but `rig build` installs only the CLIs of those in `runners/`.
 
 ## usage.json
 
@@ -135,10 +135,11 @@ rig start "$s" --variant zsh ...
 - hidden commands sit in a rig dir: an AUT that searches the filesystem still finds them (seen: an AUT running a hidden interpreter from there)
 - removed: deleted, dangling symlinks too, man pages kept; the build fails if a binary of that name remains elsewhere
 - the rig's python3 survives `--hide`
-- `rig build --refresh` leaves variants stale; `rig start` refuses them, naming the rebuild command
+- a base rebuild — `--refresh`, a new or changed runner — leaves variants stale; `rig start` refuses them, naming the rebuild command
 
 ## Image
 
-- `image/Dockerfile`; agent CLI versions are build args, default latest
+- `image/Dockerfile`, then a layer per runner in `runners/`: its CLI, by its `Install` — the upstream's latest at `rig build`
+- `rig start` refuses a runner whose `Install` the image lacks: new or changed since the build
 - the shim: `shim.c`, built at `rig start` by the Dockerfile's builder stage — its own image, made by `rig build` — and cached by source, flags and builder in `~/.cache/agent-vivisection` (`$XDG_CACHE_HOME`)
 - `session.json` `.image_id`, `.runner_version`, `.rig_revision`, `.shim_sha256`: pin those when comparing runs

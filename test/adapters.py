@@ -345,6 +345,22 @@ def auth(tmp):
           and routed["hosts"] == ["models.opencode.ai", "api.deepseek.com"]
           and routed["env"] == ["DEEPSEEK_API_KEY"] and free["env"] == [],
           "--info: credential alternatives; API hosts, keys, by model")
+    own = info(adapter("deepseek").RUNNER, "deepseek-chat")
+    check(shown["install"] == runner.digest(claude.RUNNER.install)
+          and len(shown["install"]) == 64 and own["install"] is None,
+          "--info: the Install's digest; none for a runner without")
+
+
+def digests():
+    """digest(): equal Installs alike; any field changed, another."""
+    i = runner.Install(upstream="u", script="s", apt=("a",))
+    changed = [replace(i, upstream="u2"), replace(i, script="s2"),
+               replace(i, apt=())]
+    same = runner.Install(upstream="u", script="s", apt=("a",))
+    check(runner.digest(i) == runner.digest(same)
+          and len({runner.digest(x) for x in [i, *changed]}) == 4
+          and runner.digest(None) is None,
+          "digest: an Install's fields, all of them")
 
 
 if __name__ == "__main__":
@@ -354,5 +370,6 @@ if __name__ == "__main__":
         dispatch(Path(d) / "dispatch")
         deepseek(Path(d) / "deepseek")
         auth(Path(d) / "auth")
+        digests()
     print(f"{len(fails)} failed" if fails else "all passed")
     sys.exit(1 if fails else 0)

@@ -256,7 +256,8 @@ def main(tmp):
 
 def image_tools(tmp, base, turn):
     """--tool NAME: the image's own command, traced in place; --env: a
-    plain setting, not redacted."""
+    plain setting, not redacted; a runner whose CLI the image lacks
+    refused."""
     s = SessionDir(tmp / "s3")
     r = rig("start", s.path, *base, "--tool", "base64", "--tool", "stat",
             "--env", "RIG_TEST_PLAIN=plain-0451")
@@ -303,6 +304,23 @@ def image_tools(tmp, base, turn):
           and "kill (builtin kill)" in r.stderr,
           "start refuses: tools the AUT's shell has builtins of")
     rig("stop", tmp / "neg-builtin")
+    unbuilt = tmp / "unbuilt" / "adapter.py"
+    unbuilt.parent.mkdir()
+    unbuilt.write_text(textwrap.dedent("""\
+        import runner
+        RUNNER = runner.Runner(
+            credentials=[], hosts=[], version="unbuilt",
+            install=runner.Install(upstream="https://example.invalid/",
+                                   script="true"),
+            turn=lambda turn: 0, commands=None)
+        if __name__ == "__main__":
+            runner.main(RUNNER)
+    """))
+    r = rig("start", tmp / "neg-unbuilt", "--runner", unbuilt, "--model", "m")
+    check(r.returncode != 0 and "Install is not in the image" in r.stderr
+          and "run: rig build" in r.stderr,
+          "start refuses: a runner whose Install the image lacks")
+    rig("stop", tmp / "neg-unbuilt")
 
 
 def variants(tmp, base, turn):

@@ -145,8 +145,20 @@ def commands(td: TurnDir[Path]) -> runner.Commands:
             yield it.get("command", ""), it.get("exit_code")
 
 
+# the package, not the bare binary: the shell tool needs its sibling helpers
+INSTALL = """\
+d=$HOME/.local/share/codex
+mkdir -p "$d"
+curl -fsSL "$UPSTREAM/codex-package-$(uname -m)-unknown-linux-musl.tar.gz" \\
+  | tar -xz -C "$d" --exclude=codex-resources/voice
+ln -s "$d/bin/codex" ~/.local/bin/
+"""
+
 RUNNER = runner.Runner(
     credentials=[[KEY, LOGIN]], hosts=HOSTS, version=["codex", "--version"],
+    install=runner.Install(
+        upstream="https://github.com/openai/codex/releases/latest/download",
+        script=INSTALL),
     turn=runner.cli(command, collect), commands=commands)
 
 if __name__ == "__main__":

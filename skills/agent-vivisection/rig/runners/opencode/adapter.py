@@ -108,8 +108,16 @@ def commands(td: TurnDir[Path]) -> runner.Commands:
                    (state.get("metadata") or {}).get("exit"))
 
 
+# its installer's dir is fixed: ~/.opencode/bin
+INSTALL = """\
+curl -fsSL "$UPSTREAM" | bash -s -- --no-modify-path
+ln -s ~/.opencode/bin/opencode ~/.local/bin/
+"""
+
 RUNNER = runner.Runner(
     credentials=credentials, hosts=hosts, version=["opencode", "--version"],
+    install=runner.Install(upstream="https://opencode.ai/install",
+                           script=INSTALL),
     turn=runner.cli(command, collect), commands=commands)
 
 if __name__ == "__main__":

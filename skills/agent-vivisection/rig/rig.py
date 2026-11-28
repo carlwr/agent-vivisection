@@ -33,7 +33,17 @@ import floor  # noqa: F401  # first: the version guard
 import egress
 import rawtrace
 import tracelog
-from runner import RUNNERS, TIMED_OUT, WORK, Info, Interrupted, interruptible
+from runner import (
+    RUNNERS,
+    TIMED_OUT,
+    WORK,
+    Info,
+    Install,
+    Interrupted,
+    digest,
+    interruptible,
+)
+from runner import load as load_runner
 from session import (
     Credential,
     Dropped,
@@ -53,8 +63,10 @@ BASE = f"{IMAGE}:latest"
 BUILDER = f"{IMAGE}-builder:latest"  # image/Dockerfile's builder stage
 CONTAINER_PREFIX = "aut-rig-"
 
-# image labels on a variant: its spec, the build args that made it, the id
-# of the base it was built on
+# image labels — on the base, and so its variants: the runners built in,
+# {name: digest(Install)}; on a variant: its spec, the build args that made
+# it, the id of the base it was built on
+RUNNERS_LABEL = "rig.runners"
 SPEC_LABEL = "rig.variant"
 BUILD_LABEL = "rig.build"
 BASE_LABEL = "rig.base"
@@ -98,6 +110,10 @@ SHIM_CACHE = Path(os.environ.get("XDG_CACHE_HOME")
 COMPILE = 'cat >/tmp/s.c && cc "$@" -o /tmp/s /tmp/s.c >&2 && cat /tmp/s'
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all",
             "-static-libasan", "-static-libubsan", "-g", "-O1"]
+
+# a runner's Install.apt, as root: sh -c APT_INSTALL apt PACKAGE...
+APT_INSTALL = ('apt-get update && apt-get install -y --no-install-recommends '
+               '"$@" && rm -rf /var/lib/apt/lists/*')
 
 MCP_CALL = f"""\
 #!/bin/sh
@@ -536,16 +552,19 @@ def check_binary(source, arch):
 
 
 def session_image(variant):
-    """The image a session runs: its tag, id, and variant spec."""
+    """The image a session runs: its tag, id, variant spec, and the digests
+    of the Installs built in."""
     info = image(variant)
-    if not variant:
-        return BASE, info["Id"], None
     labels = info["Config"].get("Labels") or {}
+    installed = set(json.loads(labels.get(RUNNERS_LABEL) or "{}").values())
+    if not variant:
+        return BASE, info["Id"], None, installed
     if labels.get(BASE_LABEL) != image()["Id"]:
         raise RigError(f"variant {variant} predates the base image; "
                        f"rebuild: rig build {labels.get(BUILD_LABEL)}")
     spec = labels.get(SPEC_LABEL)
-    return tag_of(variant), info["Id"], json.loads(spec) if spec else None
+    return (tag_of(variant), info["Id"], json.loads(spec) if spec else None,
+            installed)
 
 
 def container_name(sdir):
@@ -925,11 +944,48 @@ def build_base(args):
     if args.man or args.apt or args.hide or args.remove or args.shell:
         raise RigError("--man, --apt, --hide, --remove, --shell need "
                        "--variant")
+    installs = runner_installs()
+    dockerfile = (RIG / "image/Dockerfile").read_text() \
+        + runner_layers(installs)
+    built = {name: digest(i) for name, i in installs.items()}
     fresh = ["--no-cache", "--pull"] if args.refresh else []
-    print(docker("build", "-q", *fresh, "-t", BASE, RIG / "image"))
+    print(docker("build", "-q", *fresh, "-f", "-", "--label",
+                 f"{RUNNERS_LABEL}={json.dumps(built, sort_keys=True)}",
+                 "-t", BASE, RIG / "image", input=dockerfile.encode()))
     print(docker("build", "-q", *fresh, "--target", "builder", "-t",
                  BUILDER, RIG / "image"))
     return 0
+
+
+def runner_installs() -> dict[str, Install]:
+    """The Installs of the runners in runners/, by name."""
+    installs = {}
+    for adapter in sorted(RUNNERS.glob("*/adapter.py")):
+        try:
+            install = load_runner(adapter).install
+        except TypeError as e:  # no RUNNER, or one missing a field
+            raise RigError(f"runner {adapter.parent.name}: {e}") from e
+        if install:
+            installs[adapter.parent.name] = install
+    return installs
+
+
+def runner_layers(installs: dict[str, Install]) -> str:
+    """The base image's Dockerfile's tail: a layer per Install, by runner
+    name — cached layers stay in order. Exec form: each line JSON, its
+    text reaching sh or bash as is."""
+    def run(argv: list[str]) -> str:
+        return "RUN " + json.dumps(argv)
+
+    lines = []
+    for name in sorted(installs):
+        i = installs[name]
+        if i.apt:
+            lines += ["USER root", run(["sh", "-c", APT_INSTALL, "apt",
+                                        *i.apt]), "USER user"]
+        lines.append(run(["/usr/bin/env", f"UPSTREAM={i.upstream}", "bash",
+                          "-euo", "pipefail", "-c", i.script]))
+    return "".join(line + "\n" for line in lines)
 
 
 def build_variant(args):
@@ -988,7 +1044,7 @@ def start(args):
         raise RigError("--system-prompt wants a non-empty file: "
                        f"{system_prompt}")
     arch = engine()["Architecture"]
-    tag, image_id, variant = session_image(args.variant)
+    tag, image_id, variant, installed = session_image(args.variant)
     for tool in tools.values():
         if not tool.in_image:
             check_binary(Path(tool.source), arch)
@@ -1029,6 +1085,10 @@ def start(args):
         info: Info = json.loads(docker("exec", session.container, *PY,
                                        LIB / "adapter.py", "--info",
                                        "--model", args.model))
+        if info["install"] is not None and info["install"] not in installed:
+            raise RigError(f"runner {args.runner}: its Install is not in the "
+                           "image — new or changed since `rig build`, which "
+                           "builds those in runners/; run: rig build")
         session.runner_version = info["version"]
         session.runner_env = info["env"]
         if egress:
@@ -1190,7 +1250,7 @@ def exec_(args):
               if not tool.in_image}  # image tools are there anyway
     seeded = files_of(args.file)
     arch = engine()["Architecture"]
-    tag, _, _ = session_image(args.variant)
+    tag, _, _, _ = session_image(args.variant)
     for tool in copied.values():
         check_binary(Path(tool.source), arch)
     files = {**lib_files(), BIN / "mcp-call": (MCP_CALL.encode(), 0o755)}

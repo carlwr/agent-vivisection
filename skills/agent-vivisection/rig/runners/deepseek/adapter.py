@@ -408,8 +408,8 @@ def bash_status(result: str | None) -> int | None:
 
 RUNNER = runner.Runner(
     credentials=[KEY], hosts=[API_HOST],
-    version="chat-completions API (stdlib adapter)", turn=take,
-    commands=commands)
+    version="chat-completions API (stdlib adapter)", install=None,
+    turn=take, commands=commands)
 
 if __name__ == "__main__":
     runner.main(RUNNER)

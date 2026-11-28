@@ -4,7 +4,8 @@ records' JSONL round trip, mcp-proxy passing lines through both ways and
 ending as its server does, credential redaction, session.json's round trip,
 transcripts read leniently, traces the AUT wrote to, archives it shaped
 for the copy-out, the egress filter's
-request lines and host rules; the scripts' merge over turns, intervals, sign
+request lines and host rules; the base image's runner layers; the scripts'
+merge over turns, intervals, sign
 test and tables; the shim's build cache, and its host build (skipped
 without cc). In the rig's base image: the shim — test/shim-props.py. Needs
 docker, the base and builder images, and uv: it installs the locked
@@ -61,6 +62,7 @@ from rig import (
     shim_binary,
     write_trace,
 )
+from runner import Install
 from session import Egress, Session, SessionDir, Tool, TurnDir, jsonl
 
 HOST_PY = [sys.executable, *PY[1:]]  # as the rig runs its lib
@@ -672,6 +674,31 @@ def printable(s: str):
     assert out.isprintable() and (out == s) == s.isprintable()
 
 
+installs = st.builds(Install, upstream=st.text(), script=st.text(),
+                     apt=st.lists(st.text(), max_size=2).map(tuple))
+
+
+@settings(max_examples=300)
+@given(st.dictionaries(st.text(max_size=8), installs, max_size=3))
+def runner_layers(by_name: dict[str, Install]):
+    """runner_layers(): per Install, by runner name, a Dockerfile line per
+    instruction, printable ASCII — each RUN's JSON its argv exactly; apt as
+    root, then back to the AUT's user."""
+    lines = rig.runner_layers(by_name).splitlines()
+    expected: list[Any] = []
+    for name in sorted(by_name):
+        i = by_name[name]
+        if i.apt:
+            expected += ["USER root",
+                         ["sh", "-c", rig.APT_INSTALL, "apt", *i.apt],
+                         "USER user"]
+        expected.append(["/usr/bin/env", f"UPSTREAM={i.upstream}", "bash",
+                         "-euo", "pipefail", "-c", i.script])
+    got = [json.loads(x[4:]) if x.startswith("RUN ") else x for x in lines]
+    assert got == expected
+    assert all(x.isascii() and x.isprintable() for x in lines)
+
+
 LOCAL = ["127.0.0.1", "10.1.2.3", "172.17.0.2", "192.168.1.1",
          "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "::", "fd00::1",
          "fe80::1%eth0", "::ffff:10.0.0.1", "::ffff:127.0.0.1"]
@@ -952,7 +979,7 @@ if __name__ == "__main__":
                  egress_request_line, egress_connect, egress_rules,
                  egress_rule_addresses, egress_rule_syntax,
                  egress_rule_refusals, egress_star, egress_star_literals,
-                 printable,
+                 printable, runner_layers,
                  session_merge, rate_interval, sign_test, markdown_table,
                  shim_cache, host_shim_smoke, shim_props):
         check(test)

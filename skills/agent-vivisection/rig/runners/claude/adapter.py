@@ -96,6 +96,8 @@ def commands(td: TurnDir[Path]) -> runner.Commands:
 
 RUNNER = runner.Runner(
     credentials=[[KEY, TOKEN]], hosts=HOSTS, version=["claude", "--version"],
+    install=runner.Install(upstream="https://claude.ai/install.sh",
+                           script='curl -fsSL "$UPSTREAM" | bash -s latest'),
     turn=runner.cli(command, collect), commands=commands)
 
 if __name__ == "__main__":

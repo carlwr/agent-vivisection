@@ -5,6 +5,7 @@ An adapter — a runner dir's: the rig's README, Runners — defines `RUNNER`,
 a Runner, and runs `main(RUNNER)` as a script. One wrapping an agent CLI
 takes its turns with `cli`; others compose the parts (`finish`, `Mcp`)."""
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -82,6 +83,7 @@ class Info(TypedDict):
     version: str
     env: list[Credential]  # credentials
     hosts: list[str]
+    install: str | None  # digest(install)
 
 
 # a Runner's parts; Env, Hosts by model: --info gets --model
@@ -99,14 +101,36 @@ Collect = Callable[[list[Any], Turn], tuple[str | None, Usage]]
 
 
 @dataclass(frozen=True, kw_only=True)
+class Install:
+    """A runner's agent CLI, as `rig build` installs it: a layer of the
+    image, for the runners in runners/ (rig.py runner_layers)."""
+
+    # where the CLI comes from, its latest at each build: the script's
+    # $UPSTREAM
+    upstream: str
+    # bash, -euo pipefail, as the AUT's user: puts the CLI in ~/.local/bin
+    script: str
+    apt: tuple[str, ...] = ()  # Debian packages it needs, installed first
+
+
+@dataclass(frozen=True, kw_only=True)
 class Runner:
     """An adapter's RUNNER. No defaults: each runner decides each."""
 
     credentials: Env  # for the rig to forward
     hosts: Hosts  # the API hosts it reaches, for the egress filter
     version: Version
+    install: Install | None  # None: nothing to install
     turn: TakeTurn  # `cli(...)`, or the runner's own
     commands: Reader | None  # for scripts/commands.py; None: not read
+
+
+def digest(install: Install | None) -> str | None:
+    """An Install's identity, as the image's labels record it."""
+    if install is None:
+        return None
+    text = json.dumps(asdict(install), sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def load(adapter: Path) -> Runner:
@@ -149,7 +173,8 @@ def receive(r: Runner) -> Turn:
         info: Info = {"version": version_of(r.version),
                       "env": env(model) if callable(env) else env,
                       "hosts": list(hosts(model) if callable(hosts)
-                                    else hosts)}
+                                    else hosts),
+                      "install": digest(r.install)}
         print(json.dumps(info))
         sys.exit(0)
     if not (args.model and args.prompt_file and args.out_dir and args.mcp) \
