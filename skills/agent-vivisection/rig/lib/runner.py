@@ -89,6 +89,10 @@ Version = list[str] | str  # a string, or argv printing it
 Env = list[Credential] | Callable[[str], list[Credential]]
 Hosts = Iterable[str] | Callable[[str], Iterable[str]]
 TakeTurn = Callable[[Turn], int]  # runs the turn, writes its outputs; exit
+# a copied-out turn's shell commands, from its transcript: (command line,
+# exit status or None)
+Commands = Iterator[tuple[str, int | None]]
+Reader = Callable[[TurnDir[Path]], Commands]
 Command = Callable[[Turn], list[str]]  # the turn -> the agent CLI's argv
 # transcript events -> final text, usage
 Collect = Callable[[list[Any], Turn], tuple[str | None, Usage]]
@@ -102,6 +106,7 @@ class Runner:
     hosts: Hosts  # the API hosts it reaches, for the egress filter
     version: Version
     turn: TakeTurn  # `cli(...)`, or the runner's own
+    commands: Reader | None  # for scripts/commands.py; None: not read
 
 
 def load(adapter: Path) -> Runner:

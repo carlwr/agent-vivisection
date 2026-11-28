@@ -47,7 +47,7 @@ def collect(events, turn):
 
 RUNNER = runner.Runner(
     credentials=[["RIG_TEST_SECRET", "RIG_TEST_ALT"]], hosts=[],
-    version="self-test", turn=runner.cli(command, collect))
+    version="self-test", turn=runner.cli(command, collect), commands=None)
 
 if __name__ == "__main__":
     runner.main(RUNNER)

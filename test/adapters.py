@@ -106,13 +106,32 @@ def recorded(tmp):
                   and asdict(usage) == expected,
                   f"{name} {td.path.name}: final.txt and usage.json "
                   "reproduced")
-        read = commands.READERS.get(name)
+        read = adapter(name).RUNNER.commands
         ran = [c for td in SessionDir(fixture).turns()
                for c in (read(td) if read else [])]
         check(any("tool" in command for command, _ in ran)
               and all(isinstance(code, int) for _, code in ran),
-              f"{name}: commands.py finds the recorded turns' commands, "
+              f"{name}: its reader finds the recorded turns' commands, "
               "their exit statuses")
+
+
+def dispatch(tmp):
+    """commands.py: a session's commands by its runner's reader; none for a
+    runner given by path."""
+    printed = {}
+    for name in ("claude", str(T / "adapter.py")):
+        sdir = SessionDir(tmp / str(len(printed)))
+        shutil.copytree(T / "fixtures" / "claude", sdir.path)
+        sdir.record.write_text(json.dumps({"runner": name}))
+        buf = io.StringIO()
+        with mock.patch.object(sys, "stdout", buf):
+            commands.main([str(sdir.path)])
+        printed[name] = [json.loads(line)
+                         for line in buf.getvalue().splitlines()]
+    check(printed["claude"] and all(r["runner"] == "claude"
+                                    for r in printed["claude"])
+          and printed[str(T / "adapter.py")] == [],
+          "commands.py: by the session's runner; none for one by path")
 
 
 def reply(content="", calls=(), reasoning=None, hit=0, miss=0, out=0):
@@ -192,9 +211,9 @@ def deepseek(tmp):
     rc, out = deepseek_turn(tmp, api)
     log = read_json(out.path / "transcript.json")
     check(rc == 0 and out.final.read_text() == "done", "answer: exit 0, final")
-    check(list(commands.deepseek(out)) == [("printf hi", 0),
-                                          (r"printf '\267x'", 0)],
-          "commands.py: the transcript's bash commands")
+    read = adapter("deepseek").RUNNER.commands
+    check(list(read(out)) == [("printf hi", 0), (r"printf '\267x'", 0)],
+          "its reader: the transcript's bash commands")
     functions = [f["function"]["name"] for f in api.requests[0]["tools"]]
     check(functions == ["bash", "echo__echo", "echo__env", "echo__exit"],
           "functions: bash, MCP tools as <server>__<tool>")
@@ -237,10 +256,8 @@ def deepseek(tmp):
                            ("c2", "bash", {"command": " "})]),
               reply("ok"))
     rc, out = deepseek_turn(tmp / "commands", api)
-    check(list(commands.deepseek(out))
-          == [("printf x; exit 3", 3), (" ", None)],
-          "commands.py reads the adapter's transcript: an exit status; none "
-          "for the adapter's own ERROR")
+    check(list(read(out)) == [("printf x; exit 3", 3), (" ", None)],
+          "its reader: an exit status; none for the adapter's own ERROR")
 
     api = Api(http_error(400, b'{"error": {"message": "unknown variant"}}'))
     rc, out = deepseek_turn(tmp / "fresh", api)
@@ -330,6 +347,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rig-adapters-") as d:
         runners(Path(d) / "runners")
         recorded(Path(d) / "recorded")
+        dispatch(Path(d) / "dispatch")
         deepseek(Path(d) / "deepseek")
         auth(Path(d) / "auth")
     print(f"{len(fails)} failed" if fails else "all passed")

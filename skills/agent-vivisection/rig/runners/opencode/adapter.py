@@ -4,10 +4,12 @@ its README."""
 import argparse
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 import runner
 from runner import Usage, dig, first, last, select, total
+from session import TurnDir, jsonl
 
 # by the model's `provider/` prefix (README): the egress filter's host, the
 # key the provider's SDK reads
@@ -97,9 +99,18 @@ def collect(events: list[Any], turn: runner.Turn
     )
 
 
+def commands(td: TurnDir[Path]) -> runner.Commands:
+    for e in jsonl(td.transcript):
+        part = e.get("part") or {}
+        if e.get("type") == "tool_use" and part.get("tool") == "bash":
+            state = part.get("state") or {}
+            yield ((state.get("input") or {}).get("command", ""),
+                   (state.get("metadata") or {}).get("exit"))
+
+
 RUNNER = runner.Runner(
     credentials=credentials, hosts=hosts, version=["opencode", "--version"],
-    turn=runner.cli(command, collect))
+    turn=runner.cli(command, collect), commands=commands)
 
 if __name__ == "__main__":
     runner.main(RUNNER)

@@ -12,6 +12,7 @@ from typing import Any
 
 import runner
 from runner import Usage, last, select, total
+from session import TurnDir, jsonl
 
 KEY, LOGIN = "OPENAI_API_KEY", "CODEX_AUTH_JSON"
 # the API's, and ChatGPT's — why: README
@@ -136,9 +137,17 @@ def collect(events: list[Any], turn: runner.Turn
     )
 
 
+def commands(td: TurnDir[Path]) -> runner.Commands:
+    for e in jsonl(td.transcript):
+        it = e.get("item") or {}
+        if e.get("type") == "item.completed" and \
+                it.get("type") == "command_execution":
+            yield it.get("command", ""), it.get("exit_code")
+
+
 RUNNER = runner.Runner(
     credentials=[[KEY, LOGIN]], hosts=HOSTS, version=["codex", "--version"],
-    turn=runner.cli(command, collect))
+    turn=runner.cli(command, collect), commands=commands)
 
 if __name__ == "__main__":
     runner.main(RUNNER)

@@ -3,7 +3,7 @@
 loop (stdlib only) — why, its tools, knobs and stop values: its README.
 
 `bash` runs under $SHELL (as agent CLIs do), so tools under test resolve on
-PATH. Transcript: transcript.json, one entry per model call.
+PATH. Transcript: TRANSCRIPT, one entry per model call.
 """
 import argparse
 import json
@@ -21,11 +21,13 @@ from typing import Any, Literal
 
 import runner
 from runner import Usage, dig
+from session import TurnDir, read_json
 
 API_HOST = "api.deepseek.com"
 API = f"https://{API_HOST}/v1/chat/completions"
 KEY = "DEEPSEEK_API_KEY"
 CLIP = 16000  # tool-result bytes returned to the model
+TRANSCRIPT = "transcript.json"  # in the turn's out dir
 # usage.json's stop: why the model calls stopped (README)
 Stop = Literal["answer", "wrap_up", "round_cap", "deadline", "api_error",
                "interrupted"]
@@ -375,15 +377,39 @@ def take(turn: runner.Turn) -> int:
     # message may be tool calls without their results
     if sig is None:
         saved.write_text(json.dumps(messages))
-    transcript = turn.out.path / "transcript.json"
+    transcript = turn.out.path / TRANSCRIPT
     transcript.write_text(json.dumps(conv.log, indent=2, ensure_ascii=False))
     runner.finish(turn, final, conv.tally.usage(stop))
     return exit_code(stop, sig)
 
 
+def commands(td: TurnDir[Path]) -> runner.Commands:
+    for call in read_json(td.path / TRANSCRIPT, []):
+        results = {r["id"]: r["content"]
+                   for r in call.get("tool_results") or []}
+        for c in call.get("tool_calls") or []:
+            if c.get("name") != "bash":
+                continue
+            try:
+                args = json.loads(c.get("arguments") or "{}")
+            except ValueError:
+                continue
+            yield args.get("command", ""), bash_status(results.get(c.get("id")))
+
+
+def bash_status(result: str | None) -> int | None:
+    """A `bash` result's exit status: its `[exit=N]` head, else 0; None for
+    no result, or the adapter's own ERROR (e.g. timed out)."""
+    if result is None or result.startswith("ERROR: "):
+        return None
+    m = re.match(r"\[exit=(\d+)\]", result)
+    return int(m[1]) if m else 0
+
+
 RUNNER = runner.Runner(
     credentials=[KEY], hosts=[API_HOST],
-    version="chat-completions API (stdlib adapter)", turn=take)
+    version="chat-completions API (stdlib adapter)", turn=take,
+    commands=commands)
 
 if __name__ == "__main__":
     runner.main(RUNNER)
