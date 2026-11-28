@@ -7,7 +7,7 @@ Knows sessions, turns, tools, runners. Knows nothing of what a session is for.
 ## Requirements
 
 - a docker engine reachable via `docker` — any engine; on macOS e.g. colima (a Linux VM running Docker; the `docker` CLI talks to it)
-- Python on the host, at `lib/floor.py`'s floor or newer — why: there; the image brings its own; macOS's bundled python3 is older
+- Python on the host that `lib/floor.py` accepts — which, and why: there; the image brings its own; macOS's bundled python3 is older
 - tools under test: Linux executables for the engine's architecture, or `#!` scripts — `rig start` rejects others
 - engine memory for parallel sessions: an agent CLI can grow past 1 GB (opencode) — past the engine's memory its OOM killer SIGKILLs agents: turn exit 137, the engine's kernel log names the process
 

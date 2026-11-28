@@ -19,7 +19,7 @@ The _orchestrator_ runs a multitude of AUT sessions ("a _study_"), possibly whil
 
 - an agent tool that can load this skill, e.g. [_Claude Code_]
 - a [docker engine][docker-engine]
-- [_Python 3.11.13+_][Python] (stdlib only, nothing more to install)
+- [_Python 3.11+_][Python] on a current patch release[^python-patch-req] (stdlib only, nothing more to install)
 - [`jq`], which the _orchestrator_ uses for analysis
 - an API key or a subscription login that works with at least one of the _runners_
 - (typically:) a CLI and/or _MCP server_ to test in the form of a Linux build, or sources that the _orchestrator_ can use to build one
@@ -275,6 +275,8 @@ Similarly, [agents were not allowed](./AGENTS.md) to edit [`SECURITY.md`](./SECU
 
 [^non-container-runner]: The _[subagent runner]_ is a special custom runner that runs, together with its AUT, directly on the host - _not_ in a container. Isolation aspects will be poor.
 
+[^python-patch-req]: A Python that includes a fix to [GH-135034] is required. This is checked at runtime.
+
 <!-- internal links -->
 
 [docker-engine]: #ref_docker-engine
@@ -305,6 +307,7 @@ Similarly, [agents were not allowed](./AGENTS.md) to edit [`SECURITY.md`](./SECU
 [`docker` CLI]: https://docs.docker.com/reference/cli/docker/
 [`debian:trixie-slim`]: https://hub.docker.com/_/debian
 [Python]: https://www.python.org/downloads/
+[GH-135034]: https://github.com/python/cpython/issues/135034
 [`jq`]: https://jqlang.org/
 [`vercel-labs/skills`]: https://github.com/vercel-labs/skills
 [skills.sh]: https://skills.sh
