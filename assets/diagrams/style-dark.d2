@@ -1,0 +1,26 @@
+# style.d2, recolored for dark mode: each color set there needs its
+# counterpart here.
+
+vars: {d2-config: {theme-overrides: {N6: "#343B46"}}}
+
+style.fill: "#0D1117"
+
+classes: {
+  node: {style.font-color: "#E6EDF3"}
+  flow: {style: {stroke: "#9198A1"; font-color: "#9198A1"}}
+  note: {style.font-color: "#C9D1D9"}
+
+  # neutrals
+  user: {style: {fill: "#262C36"; stroke: "#9198A1"}}
+  session: {style: {fill: "#151B23"; stroke: "#6E7681"; font-color: "#C9D1D9"}}
+  remote: {style: {fill: "#151B23"; stroke: "#6E7681"}}
+  infra: {style: {fill: "#262C36"; stroke: "#9198A1"}}
+  machine: {style: {fill: "#0D1117"; stroke: "#4C5561"; font-color: "#9198A1"}}
+
+  # a hue per concept: a 20% tint over the background, a light border
+  orchestrator: {style: {fill: "#162844"; stroke: "#60A5FA"}}
+  aut: {style: {fill: "#262044"; stroke: "#A78BFA"}}
+  tracing: {style: {fill: "#3B1A25"; stroke: "#FB7185"}}
+  tool: {style: {fill: "#0E332C"; stroke: "#34D399"}}
+  record: {style: {fill: "#3B2D15"; stroke: "#FBBF24"}}
+}

@@ -18,6 +18,14 @@ Your agent that uses the skill is called the _orchestrator_. It runs other agent
 
 The _orchestrator_ runs a multitude of AUT sessions ("a _study_"), possibly while varying different factors. It collects statistics from the sessions and reports back.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/overview-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/diagrams/overview.svg">
+  <img alt="overview diagram" src="assets/diagrams/overview-dark.svg">
+</picture>
+
+_(Also see the [similar but more detailed variant](#ref_arch-diagram) further down.)_
+
 ## Example prompts
 
 > Use agent-vivisection to evaluate the UX for agents on `my-cli`. Use realistic tasks. What typically trips agents up?
@@ -194,6 +202,14 @@ The user can tell the _orchestrator_ about a budget or approximate spend cap for
 For API- or subscription use, the _orchestrator_ will need access to appropriate API/auth tokens (secrets). These can be exported into the _orchestrator_'s environment, or the path to a file to source can be given to the _orchestrator_, which then propagates these into the containers through the rig. The _orchestrator_ is instructed (not mechanically enforced) not to leak such tokens into its own context. See [`SKILL.md`] for details.
 
 ## Under the hood
+
+<a name="ref_arch-diagram"></a>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/diagrams/architecture.svg">
+  <img alt="architecture diagram" src="assets/diagrams/architecture-dark.svg">
+</picture>
 
 The _orchestrator_ drives the custom [_container rig_][rig] that this repo includes. The rig can also be used directly by the user.
 

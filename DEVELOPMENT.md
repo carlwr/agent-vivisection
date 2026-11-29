@@ -18,6 +18,14 @@ On PATH:
 - cc — for `dev/check`, the property tests (skipped without)
 - docker — for `test/run.py`, the property tests' `docker`-marked ones
 
+## Clone setup
+
+Optional, once per clone (keep `.svg`s out of displayed `git` diffs):
+
+```sh
+git config diff.svg.binary true
+```
+
 ## Run checks and tests
 
 ```sh
