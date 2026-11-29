@@ -1,9 +1,11 @@
 """rig.py and session.py: credential redaction, session.json's round trip,
 transcripts read leniently, archives the AUT shaped for the copy-out,
-printable output, the base image's runner layers, the revision."""
+printable output, the base image's runner layers, the revision, SKILL.md's
+version."""
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import tarfile
@@ -221,17 +223,32 @@ def test_runner_layers(by_name: dict[str, Install]):
 
 
 def test_revision():
-    """revision(): the repo's own checkout only — not a copy inside another
-    repo (an installed skill in the user's project), nor no git at all."""
+    """revision(): git's only in the repo's own checkout, its v* tags named
+    — a copy inside another repo (an installed skill in the user's
+    project), or without git: SKILL.md's version."""
+    def git(*args):
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t",
+                        "-c", "user.email=t@t", *args], check=True)
     with tempfile.TemporaryDirectory() as d:
         repo, plain = Path(d) / "repo", Path(d) / "plain"
         copy = repo / ".agents" / "skills"
         copy.mkdir(parents=True)
         plain.mkdir()
-        subprocess.run(["git", "-C", repo, "init", "-q"], check=True)
-        subprocess.run(["git", "-C", repo, "-c", "user.name=t",
-                        "-c", "user.email=t@t", "commit", "-q",
-                        "--allow-empty", "-m", "t"], check=True)
-        assert rig.revision(repo)
-        assert rig.revision(copy) is None
-        assert rig.revision(plain) is None
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "t")
+        git("tag", "backup")
+        assert not str(rig.revision(repo)).startswith("backup")
+        git("tag", "v0.0.1")
+        assert rig.revision(repo) == "v0.0.1"
+        installed = f"v{rig.skill_version()} or later"
+        assert rig.revision(copy) == rig.revision(plain) == installed
+
+
+def test_skill_version():
+    """SKILL.md's version: SemVer-shaped (VERSIONING.md); a tag push names
+    it."""
+    version = rig.skill_version()
+    assert version and re.fullmatch(r"(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}",
+                                    version)
+    if os.environ.get("GITHUB_REF_TYPE") == "tag":
+        assert os.environ["GITHUB_REF_NAME"] == f"v{version}"

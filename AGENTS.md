@@ -44,7 +44,8 @@ See `DEVELOPMENT.md`.
 
 If making commits:
 
-- subject line: **imperative**, every clause — `cap x; test y`, never `x cap; y tests` or `x pads`
+- subject line: phrase in **imperative**
+  - exception: version-tagged commits where the subject line is only the matching version
 - subject line max 55 chars; shorter is better
 - **subject line only** — **commit bodies are FORBIDDEN**
 - history rewrites:

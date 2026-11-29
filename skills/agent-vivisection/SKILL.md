@@ -1,6 +1,8 @@
 ---
 name: agent-vivisection
 description: Study how agents use tools — CLIs, stdio MCP servers — by running agents-under-test in isolated containers, every tool call traced out of band. Find a tool's UX problems, or compare tools, variants and loadouts (CLI vs none, CLI vs MCP, A vs B) on pass rate, tokens, cost, wall time and more. Domain-agnostic; tools, runners and purpose specified per study.
+metadata:
+  version: "0.1.0"
 ---
 
 # agent-vivisection

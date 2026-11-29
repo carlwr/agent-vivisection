@@ -213,8 +213,9 @@ class Session:
     system_prompt: str | None  # --system-prompt's text
     turns: int = 0
     runner_version: str | None = None  # the agent CLI's, from --info
-    # the rig checkout's `git describe --always --dirty`, a dirty tree's diff
-    # hash appended; None: not the skill repo's own checkout
+    # the skill repo's checkout: its `git describe`, a dirty tree's diff hash
+    # appended; an installed copy: SKILL.md's version, "or later"; None:
+    # neither
     rig_revision: str | None = None
     # the shim's sha256, its CLI tools' PATH entry; None: no CLI tool, or a
     # session that predates the field

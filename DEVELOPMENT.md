@@ -30,6 +30,19 @@ uv run pytest -m 'not docker'  # those without docker
 
 CI (`.github/workflows/ci.yml`) runs these on every push; macOS without docker.
 
+## Releasing
+
+```sh
+f=skills/agent-vivisection/SKILL.md
+v=0.2.0                        # the new version, per VERSIONING.md
+vim $f                         # set metadata.version frontmatter to $v
+git commit -m v$v $f
+git tag v$v
+git push origin main v$v
+```
+
+After the push, monitor that the CI that was triggered passes — on the tag, it also checks the tag against `metadata.version`.
+
 ## Python code: guidelines, style
 
 - checks and tests may never include anything that interacts with a provider's API

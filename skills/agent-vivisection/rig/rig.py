@@ -1012,6 +1012,14 @@ def build_variant(args):
     return 0
 
 
+def skill_version():
+    """SKILL.md's metadata.version (VERSIONING.md)."""
+    text = (RIG.parent / "SKILL.md").read_text()
+    front = re.match(r"---\n(.*?)^---$", text, re.S | re.M)
+    m = front and re.search(r'^  version: "([^"]+)"$', front[1], re.M)
+    return m[1] if m else None
+
+
 def revision(repo: Path = RIG.parents[2]):
     """session.json's rig_revision (Session); --version's."""
     def git(*args):
@@ -1021,11 +1029,13 @@ def revision(repo: Path = RIG.parents[2]):
             return None
         return p.stdout if p.returncode == 0 else None
     # an installed copy (plugin, npx skills) has no .git of its own, but may
-    # sit inside another repo — the user's project, their dotfiles
+    # sit inside another repo — the user's project, their dotfiles; installs
+    # follow main: a later commit may still carry the version
     top = git("rev-parse", "--show-toplevel")
     if top is None or Path(top.decode().strip()).resolve() != repo.resolve():
-        return None
-    rev = git("describe", "--always", "--dirty")
+        version = skill_version()
+        return f"v{version} or later" if version else None
+    rev = git("describe", "--always", "--dirty", "--tags", "--match", "v[0-9]*")
     if rev is None:
         return None
     rev = rev.decode().strip()
@@ -1322,8 +1332,8 @@ def parser():
         description=(__doc__ or "").split("\n\n")[1],  # its 2nd paragraph
         epilog="Runners: runners/*/; per-runner -- ARGS: their README.")
     p.add_argument("--version", action=Version,
-                   help="the skill's revision, as session.json's rig_revision "
-                        "(unknown: not the skill repo's own git checkout)")
+                   help="the skill's revision, as session.json's "
+                        "rig_revision")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     def command(func, help, parents=()):
