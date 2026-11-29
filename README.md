@@ -3,7 +3,6 @@
 _An **[agent skill]** for studying how AI agents use CLIs and stdio [MCP servers]._
 
 [![ci](https://img.shields.io/github/actions/workflow/status/carlwr/agent-vivisection/ci.yml?branch=main&logo=github&label=ci)](https://github.com/carlwr/agent-vivisection/actions/workflows/ci.yml)
-[![release](https://img.shields.io/github/v/release/carlwr/agent-vivisection?logo=github)](https://github.com/carlwr/agent-vivisection/releases)
 [![license](https://img.shields.io/github/license/carlwr/agent-vivisection)](https://github.com/carlwr/agent-vivisection/blob/main/LICENSE)
 
 [![ubuntu 24.04](https://img.shields.io/github/check-runs/carlwr/agent-vivisection/main?nameFilter=ubuntu-24.04&label=ubuntu%2024.04&logo=ubuntu)](https://github.com/carlwr/agent-vivisection/actions/workflows/ci.yml?query=branch%3Amain)
@@ -60,6 +59,8 @@ colima stop
 
 ## Installation options
 
+Related: [`VERSIONING.md`].
+
 ### As a _Claude Code_ plugin
 
 ```sh
@@ -68,6 +69,10 @@ claude plugin install agent-vivisection --marketplace carlwr/agent-vivisection
 # to update it later:
 claude plugin marketplace update agent-vivisection
 claude plugin update agent-vivisection@agent-vivisection
+
+# or, pinned to a release (no updates):
+claude plugin marketplace add carlwr/agent-vivisection#v0.1.0
+claude plugin install agent-vivisection@agent-vivisection
 ```
 
 <a name="ref_install-by-cloning"></a>
@@ -96,6 +101,9 @@ Install commands, and what each installs to (needs Node.js/`npx`):
 ```sh
 npx skills add    carlwr/agent-vivisection  # current project
 npx skills add -g carlwr/agent-vivisection  # user-globally
+
+# either, pinned to a release (no updates):
+npx skills add    carlwr/agent-vivisection#v0.1.0
 ```
 
 ## Modes
@@ -292,6 +300,7 @@ Similarly, [agents were not allowed](./AGENTS.md) to edit [`SECURITY.md`](./SECU
 [docker-engine]: #ref_docker-engine
 [subagent runner]: #ref_subagent-runner
 [`SKILL.md`]: skills/agent-vivisection/SKILL.md
+[`VERSIONING.md`]: VERSIONING.md
 [claude runner]: skills/agent-vivisection/rig/runners/claude/README.md
 [codex runner]: skills/agent-vivisection/rig/runners/codex/README.md
 [opencode runner]: skills/agent-vivisection/rig/runners/opencode/README.md
