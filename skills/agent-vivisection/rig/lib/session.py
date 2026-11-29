@@ -214,7 +214,7 @@ class Session:
     turns: int = 0
     runner_version: str | None = None  # the agent CLI's, from --info
     # the rig checkout's `git describe --always --dirty`, a dirty tree's diff
-    # hash appended; None: not a git checkout
+    # hash appended; None: not the skill repo's own checkout
     rig_revision: str | None = None
     # the shim's sha256, its CLI tools' PATH entry; None: no CLI tool, or a
     # session that predates the field

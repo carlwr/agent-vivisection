@@ -1012,14 +1012,19 @@ def build_variant(args):
     return 0
 
 
-def revision():
-    """session.json's rig_revision (Session)."""
+def revision(repo: Path = RIG.parents[2]):
+    """session.json's rig_revision (Session); --version's."""
     def git(*args):
         try:
-            p = subprocess.run(["git", "-C", RIG, *args], capture_output=True)
+            p = subprocess.run(["git", "-C", repo, *args], capture_output=True)
         except OSError:  # no git
             return None
         return p.stdout if p.returncode == 0 else None
+    # an installed copy (plugin, npx skills) has no .git of its own, but may
+    # sit inside another repo — the user's project, their dotfiles
+    top = git("rev-parse", "--show-toplevel")
+    if top is None or Path(top.decode().strip()).resolve() != repo.resolve():
+        return None
     rev = git("describe", "--always", "--dirty")
     if rev is None:
         return None
@@ -1302,11 +1307,23 @@ def session_dir(arg):
     return SessionDir(Path(arg).expanduser().resolve())
 
 
+class Version(argparse.Action):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs, nargs=0, default=argparse.SUPPRESS)
+
+    def __call__(self, parser, *_):  # lazy: git only when asked
+        print(revision() or "unknown")
+        parser.exit()
+
+
 def parser():
     p = argparse.ArgumentParser(
         prog="rig",
         description=(__doc__ or "").split("\n\n")[1],  # its 2nd paragraph
         epilog="Runners: runners/*/; per-runner -- ARGS: their README.")
+    p.add_argument("--version", action=Version,
+                   help="the skill's revision, as session.json's rig_revision "
+                        "(unknown: not the skill repo's own git checkout)")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     def command(func, help, parents=()):

@@ -315,7 +315,7 @@ Orchestrator shapes; a file in the study dir — inline instead where the harnes
 Provenance, in every report — the skill's revision, and the tools':
 
 - rig sessions: `rig_revision` (`session.json`, summaries); several across the study → which sessions ran which
-- otherwise: `git describe --always --dirty` at the skill root
+- otherwise: `rig/rig.py --version`
 - each copied-in tool: source revision, binary sha256, how the two were tied (Study shape); several digests → which sessions ran which
 
 Tables, in every report (recipes: Trace and analysis):

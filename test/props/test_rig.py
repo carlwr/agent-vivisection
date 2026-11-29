@@ -1,10 +1,11 @@
 """rig.py and session.py: credential redaction, session.json's round trip,
 transcripts read leniently, archives the AUT shaped for the copy-out,
-printable output, the base image's runner layers."""
+printable output, the base image's runner layers, the revision."""
 import io
 import json
 import os
 import stat
+import subprocess
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -217,3 +218,20 @@ def test_runner_layers(by_name: dict[str, Install]):
     got = [json.loads(x[4:]) if x.startswith("RUN ") else x for x in lines]
     assert got == expected
     assert all(x.isascii() and x.isprintable() for x in lines)
+
+
+def test_revision():
+    """revision(): the repo's own checkout only — not a copy inside another
+    repo (an installed skill in the user's project), nor no git at all."""
+    with tempfile.TemporaryDirectory() as d:
+        repo, plain = Path(d) / "repo", Path(d) / "plain"
+        copy = repo / ".agents" / "skills"
+        copy.mkdir(parents=True)
+        plain.mkdir()
+        subprocess.run(["git", "-C", repo, "init", "-q"], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t",
+                        "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", "t"], check=True)
+        assert rig.revision(repo)
+        assert rig.revision(copy) is None
+        assert rig.revision(plain) is None
