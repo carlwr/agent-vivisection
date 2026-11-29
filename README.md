@@ -6,6 +6,12 @@ _An **[agent skill]** for studying how AI agents use CLIs and stdio [MCP servers
 [![release](https://img.shields.io/github/v/release/carlwr/agent-vivisection?logo=github)](https://github.com/carlwr/agent-vivisection/releases)
 [![license](https://img.shields.io/github/license/carlwr/agent-vivisection)](https://github.com/carlwr/agent-vivisection/blob/main/LICENSE)
 
+[![ubuntu 24.04](https://img.shields.io/github/check-runs/carlwr/agent-vivisection/main?nameFilter=ubuntu-24.04&label=ubuntu%2024.04&logo=ubuntu)](https://github.com/carlwr/agent-vivisection/actions/workflows/ci.yml?query=branch%3Amain)
+[![ubuntu 24.04 arm](https://img.shields.io/github/check-runs/carlwr/agent-vivisection/main?nameFilter=ubuntu-24.04-arm&label=ubuntu%2024.04%20arm&logo=ubuntu)](https://github.com/carlwr/agent-vivisection/actions/workflows/ci.yml?query=branch%3Amain)
+[![ubuntu 26.04](https://img.shields.io/github/check-runs/carlwr/agent-vivisection/main?nameFilter=ubuntu-26.04&label=ubuntu%2026.04&logo=ubuntu)](https://github.com/carlwr/agent-vivisection/actions/workflows/ci.yml?query=branch%3Amain)
+[![macOS 15](https://img.shields.io/github/check-runs/carlwr/agent-vivisection/main?nameFilter=macos-15&label=macOS%2015&logo=apple)](https://github.com/carlwr/agent-vivisection/actions/workflows/ci.yml?query=branch%3Amain)
+[![macOS 26](https://img.shields.io/github/check-runs/carlwr/agent-vivisection/main?nameFilter=macos-26&label=macOS%2026&logo=apple)](https://github.com/carlwr/agent-vivisection/actions/workflows/ci.yml?query=branch%3Amain)
+
 > [!NOTE]
 > This README file is [written by me, Carl, a human developer](#ref_human-readme).
 
