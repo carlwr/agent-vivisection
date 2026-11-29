@@ -2,6 +2,10 @@
 
 _An **[agent skill]** for studying how AI agents use CLIs and stdio [MCP servers]._
 
+[![ci](https://img.shields.io/github/actions/workflow/status/carlwr/agent-vivisection/ci.yml?branch=main&logo=github&label=ci)](https://github.com/carlwr/agent-vivisection/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/carlwr/agent-vivisection?logo=github)](https://github.com/carlwr/agent-vivisection/releases)
+[![license](https://img.shields.io/github/license/carlwr/agent-vivisection)](https://github.com/carlwr/agent-vivisection/blob/main/LICENSE)
+
 > [!NOTE]
 > This README file is [written by me, Carl, a human developer](#ref_human-readme).
 
