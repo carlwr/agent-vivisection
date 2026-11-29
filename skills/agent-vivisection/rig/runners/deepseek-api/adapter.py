@@ -62,7 +62,7 @@ BASH = function(
 
 def options(extra: list[str]) -> argparse.Namespace:
     """Pass-through options: the adapter's knobs."""
-    p = argparse.ArgumentParser(prog="deepseek adapter")
+    p = argparse.ArgumentParser(prog="deepseek-api adapter")
     p.add_argument("--reasoning-effort", metavar="LEVEL",
                    help="sent as is (README)")
     p.add_argument("--max-rounds", type=int, default=20)

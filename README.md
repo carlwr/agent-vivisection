@@ -150,7 +150,7 @@ The skill has the following built-in runners:
 - [_Claude Code_][claude runner]
 - [_Codex_][codex runner]
 - [`opencode`][opencode runner]
-- [`deepseek`][deepseek runner]
+- [`deepseek-api`][deepseek-api runner]
   - A small custom runner: a minimal agent loop with a `bash` tool that also handles MCP servers. It calls the _DeepSeek_ chat-completions API directly which allows avoiding system prompts and also allows the _orchestrator_ to access reasoning traces.
 - the [_subagent runner_][subagent runner doc] <a name="ref_subagent-runner"></a>
   - A runner where the AUT is a subagent of the orchestrator. It is mainly intended for skill development and simple self-tests. It runs directly on the host[^non-container-runner].
@@ -295,7 +295,7 @@ Similarly, [agents were not allowed](./AGENTS.md) to edit [`SECURITY.md`](./SECU
 [claude runner]: skills/agent-vivisection/rig/runners/claude/README.md
 [codex runner]: skills/agent-vivisection/rig/runners/codex/README.md
 [opencode runner]: skills/agent-vivisection/rig/runners/opencode/README.md
-[deepseek runner]: skills/agent-vivisection/rig/runners/deepseek/README.md
+[deepseek-api runner]: skills/agent-vivisection/rig/runners/deepseek-api/README.md
 [subagent runner doc]: skills/agent-vivisection/subagent-runner.md
 [rig]: skills/agent-vivisection/rig/README.md
 [runners]: skills/agent-vivisection/rig/runners/

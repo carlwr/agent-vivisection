@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adapter self-test, offline — no docker, no model, seconds: the agent-CLI
-adapters' `collect` against recorded turns, and the deepseek adapter's agent
-loop against a scripted API.
+adapters' `collect` against recorded turns, and the deepseek-api adapter's
+agent loop against a scripted API.
 
 Also: each runner dir's RUNNER; each adapter's auth choice, and --info's
 credential names and API hosts; scripts/commands.py reading each runner's
@@ -173,8 +173,8 @@ class Api:
         return io.BytesIO(json.dumps(step).encode())
 
 
-def deepseek_turn(tmp, api, n=1, extra=()):
-    """Run the deepseek adapter's main against `api` as turn n of the
+def deepseek_api_turn(tmp, api, n=1, extra=()):
+    """Run the deepseek-api adapter's main against `api` as turn n of the
     session in tmp; its exit code and out dir. MCP: test/mcp-server.py as
     `echo`."""
     out = TurnDir.of(tmp / "out", n)
@@ -193,13 +193,13 @@ def deepseek_turn(tmp, api, n=1, extra=()):
             mock.patch("urllib.request.urlopen", api.urlopen), \
             mock.patch("time.sleep"), \
             mock.patch("sys.stderr", io.StringIO()):  # its error reports
-        r = adapter("deepseek").RUNNER
+        r = adapter("deepseek-api").RUNNER
         rc = r.turn(runner.receive(r))
     return rc, out
 
 
-def deepseek(tmp):
-    """The deepseek agent loop: tool calls routed and answered, usage
+def deepseek_api(tmp):
+    """The deepseek-api agent loop: tool calls routed and answered, usage
     summed, the conversation kept across turns, errors retried if
     transient."""
     api = Api(reply(reasoning="plan", hit=64, miss=36, out=20, calls=[
@@ -208,10 +208,10 @@ def deepseek(tmp):
                   ("c3", "nope", {}),
                   ("c4", "bash", {"command": r"printf '\267x'"})]),
               reply("done", hit=128, miss=22, out=10))
-    rc, out = deepseek_turn(tmp, api)
+    rc, out = deepseek_api_turn(tmp, api)
     log = read_json(out.path / "transcript.json")
     check(rc == 0 and out.final.read_text() == "done", "answer: exit 0, final")
-    read = adapter("deepseek").RUNNER.commands
+    read = adapter("deepseek-api").RUNNER.commands
     check(list(read(out)) == [("printf hi", 0), (r"printf '\267x'", 0)],
           "its reader: the transcript's bash commands")
     functions = [f["function"]["name"] for f in api.requests[0]["tools"]]
@@ -233,7 +233,7 @@ def deepseek(tmp):
           "usage.json: summed, cache hit/miss split")
 
     api = Api(http_error(503), reply("again"))
-    rc, out = deepseek_turn(tmp, api, n=2)
+    rc, out = deepseek_api_turn(tmp, api, n=2)
     sent = api.requests[1]["messages"]
     check(rc == 0 and len(api.requests) == 2
           and out.final.read_text() == "again" and len(sent) == 8
@@ -242,8 +242,8 @@ def deepseek(tmp):
 
     api = Api(reply(calls=[("c1", "bash", {"command": "true"})]),
               reply("late", hit=5, miss=5, out=3))
-    rc, out = deepseek_turn(tmp / "wrap", api,
-                            extra=["--max-rounds", "1", "--wrap-up"])
+    rc, out = deepseek_api_turn(tmp / "wrap", api,
+                                extra=["--max-rounds", "1", "--wrap-up"])
     last = api.requests[1]
     check(rc == 0 and out.final.read_text() == "late"
           and last["tool_choice"] == "none"
@@ -255,12 +255,12 @@ def deepseek(tmp):
     api = Api(reply(calls=[("c1", "bash", {"command": "printf x; exit 3"}),
                            ("c2", "bash", {"command": " "})]),
               reply("ok"))
-    rc, out = deepseek_turn(tmp / "commands", api)
+    rc, out = deepseek_api_turn(tmp / "commands", api)
     check(list(read(out)) == [("printf x; exit 3", 3), (" ", None)],
           "its reader: an exit status; none for the adapter's own ERROR")
 
     api = Api(http_error(400, b'{"error": {"message": "unknown variant"}}'))
-    rc, out = deepseek_turn(tmp / "fresh", api)
+    rc, out = deepseek_api_turn(tmp / "fresh", api)
     check(rc == 1 and len(api.requests) == 1
           and read_json(out.usage)["stop"] == "api_error"
           and "unknown variant" in out.stderr.read_text(),
@@ -345,7 +345,7 @@ def auth(tmp):
           and routed["hosts"] == ["models.opencode.ai", "api.deepseek.com"]
           and routed["env"] == ["DEEPSEEK_API_KEY"] and free["env"] == [],
           "--info: credential alternatives; API hosts, keys, by model")
-    own = info(adapter("deepseek").RUNNER, "deepseek-chat")
+    own = info(adapter("deepseek-api").RUNNER, "deepseek-chat")
     check(shown["install"] == runner.digest(claude.RUNNER.install)
           and len(shown["install"]) == 64 and own["install"] is None,
           "--info: the Install's digest; none for a runner without")
@@ -368,7 +368,7 @@ if __name__ == "__main__":
         runners(Path(d) / "runners")
         recorded(Path(d) / "recorded")
         dispatch(Path(d) / "dispatch")
-        deepseek(Path(d) / "deepseek")
+        deepseek_api(Path(d) / "deepseek-api")
         auth(Path(d) / "auth")
         digests()
     print(f"{len(fails)} failed" if fails else "all passed")
