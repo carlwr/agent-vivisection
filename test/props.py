@@ -927,7 +927,7 @@ def shim_props() -> bool:
         state.mkdir()
         reqs = stage / "requirements.txt"
         reqs.write_text(subprocess.run(
-            ["uv", "export", "--frozen", "--only-group", "dev",
+            ["uv", "export", "--frozen", "--only-group", "props",
              "--no-header", "--no-emit-project"], cwd=T.parent,
             capture_output=True, text=True, check=True).stdout)
         subprocess.run(["uv", "pip", "install", "--quiet", "--target",

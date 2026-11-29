@@ -5,7 +5,13 @@ version = "0"
 requires-python = ">=3.11"
 
 [dependency-groups]
-dev = ["hypothesis>=6.170"]  # test/props.py
+# props: also the shim's, installed into the image (test/props.py shim_props)
+props = ["hypothesis>=6.170"]
+dev = [
+  {include-group = "props"},
+  "ruff>=0.17.6",
+  "pyright[nodejs]>=1.1.414",  # nodejs: Node as a wheel, not on PATH
+]
 
 [tool.ruff]
 line-length = 80  # .editorconfig's

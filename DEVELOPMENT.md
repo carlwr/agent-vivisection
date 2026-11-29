@@ -14,8 +14,7 @@ Paths below: from the repo root; commands run there.
 
 On PATH:
 
-- uv
-- ruff, pyright — any recent version
+- uv — the rest of the Python tooling (ruff, pyright, Hypothesis) is the dev group's, locked in `uv.lock`; bump one: `uv lock --upgrade-package NAME`
 - cc — for `dev/check`, `test/props.py` (skipped without)
 - docker — for `test/run.py`, `test/props.py`
 
