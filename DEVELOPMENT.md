@@ -28,6 +28,8 @@ uv run pytest                  # properties (Hypothesis), test/props/; docker: t
 uv run pytest -m 'not docker'  # those without docker
 ```
 
+CI (`.github/workflows/ci.yml`) runs these on every push; macOS without docker.
+
 ## Python code: guidelines, style
 
 - checks and tests may never include anything that interacts with a provider's API
