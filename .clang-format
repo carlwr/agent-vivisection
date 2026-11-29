@@ -1,4 +1,4 @@
 # the shim's C; indent: .editorconfig's
 BasedOnStyle: LLVM
 BreakBeforeBinaryOperators: NonAssignment
-ReflowComments: "Never"  # shim.c's header: test/shim-props.py parses it
+ReflowComments: "Never"  # shim.c's header: test/props/shim-props.py parses it

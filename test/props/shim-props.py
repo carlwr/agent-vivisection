@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Property tests of the shim (Hypothesis), in the rig's base image:
-test/props.py copies this in, with the rig's lib, Hypothesis and the shim
+test_shim.py copies this in, with the rig's lib, Hypothesis and the shim
 — both modes, sanitized — and runs it; $SHIM: the env mode's command;
 $INSTALLED: the rig mode's binary, where it finds its config and the real
 binary.
@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-sys.path[:0] = ["/opt/props/site", "/opt/rig/lib"]  # props.py's copies
+sys.path[:0] = ["/opt/props/site", "/opt/rig/lib"]  # test_shim.py's copies
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 

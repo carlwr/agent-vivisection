@@ -15,16 +15,17 @@ Paths below: from the repo root; commands run there.
 On PATH:
 
 - uv — the rest of the Python tooling (ruff, pyright, Hypothesis) is the dev group's, locked in `uv.lock`; bump one: `uv lock --upgrade-package NAME`
-- cc — for `dev/check`, `test/props.py` (skipped without)
-- docker — for `test/run.py`, `test/props.py`
+- cc — for `dev/check`, the property tests (skipped without)
+- docker — for `test/run.py`, the property tests' `docker`-marked ones
 
 ## Run checks and tests
 
 ```sh
-dev/check                  # ruff + pyright, all Python files; the shim's C
-uv run test/adapters.py    # the runner adapters; no docker
-uv run test/run.py         # the rig end to end; docker: the rig's image
-uv run test/props.py       # properties (Hypothesis); docker: the rig's image
+dev/check                      # ruff + pyright, all Python files; the shim's C
+uv run test/adapters.py        # the runner adapters; no docker
+uv run test/run.py             # the rig end to end; docker: the rig's image
+uv run pytest                  # properties (Hypothesis), test/props/; docker: the rig's images
+uv run pytest -m 'not docker'  # those without docker
 ```
 
 ## Python code: guidelines, style
