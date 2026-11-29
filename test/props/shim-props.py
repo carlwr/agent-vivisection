@@ -740,7 +740,10 @@ def observe(sc: Scenario, tmp: Path, shimmed: bool) -> dict[str, Any]:
     seen_log, read_log = tmp / "seen", tmp / "read"
     env = {**os.environ, "SEEN_LOG": str(seen_log), "READ_LOG": str(read_log),
            "PLAN": json.dumps({"ops": sc.plan.ops, "end": sc.plan.end}),
-           "RIG_CUT": "cut-me", "RIG_CUT_KEPT": "keep-me"}
+           "RIG_CUT": "cut-me", "RIG_CUT_KEPT": "keep-me",
+           # the script's tracebacks uncoloured: else coloured on a tty
+           # direct, not through the shim's pipe — its tty deviation again
+           "PYTHON_COLORS": "0"}
     trace = tmp / ("trace" if sc.recorded else "ro/trace")
     argv, exe = [b"cli", *args], installed
     if sc.installed:  # the caller's own, direct too: passed through
