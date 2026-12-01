@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Adapter self-test, offline — no docker, no model, seconds: the agent-CLI
-adapters' `collect` against recorded turns, and the deepseek adapter's agent
-loop against a scripted API.
+adapters' `collect` against recorded turns, and the deepseek-api adapter's
+agent loop against a scripted API.
 
-Also: each adapter's auth choice, and --info's credential names and API
-hosts; scripts/commands.py reading each runner's transcripts.
+Also: each runner dir's RUNNER; each adapter's auth choice, and --info's
+credential names and API hosts; scripts/commands.py reading each runner's
+transcripts.
 
 Fixtures: fixtures/<runner>/turn-N/, recorded turns as the rig copied them
 out — the transcript, and final.txt and usage.json as the adapter made them.
@@ -26,7 +27,7 @@ import sys
 import tempfile
 import time
 import urllib.error
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -34,10 +35,8 @@ from unittest import mock
 T = Path(__file__).resolve().parent
 RIG = T.parent / "skills" / "agent-vivisection" / "rig"
 SCRIPTS = RIG.parent / "scripts"
-if sys.version_info < (3, 11):
-    sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
-             f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
+import floor  # noqa: F401
 import runner
 from session import SessionDir, TurnDir, read_json
 
@@ -67,6 +66,26 @@ def adapter(name):
 commands = script(SCRIPTS / "commands.py", "commands")
 
 
+def runners(tmp):
+    """Each runner dir: an adapter defining RUNNER, and a README; a module
+    without one refused, by its path."""
+    found = sorted(runner.RUNNERS.glob("*/adapter.py"))
+    check(len(found) >= 4
+          and all(isinstance(runner.load(a), runner.Runner)
+                  and (a.parent / "README.md").is_file() for a in found),
+          "runners/*: adapter.py defines RUNNER; README.md beside it")
+    bare = tmp / "bare" / "adapter.py"
+    bare.parent.mkdir(parents=True)
+    bare.write_text("RUNNER = {}\n")
+    try:
+        runner.load(bare)
+        refused = ""
+    except TypeError as e:
+        refused = str(e)
+    check(str(bare) in refused, "an adapter without a Runner: TypeError, "
+          "naming it")
+
+
 def recorded(tmp):
     """Each recorded turn's transcript yields its final.txt and usage.json."""
     for fixture in sorted((T / "fixtures").iterdir()):
@@ -87,13 +106,32 @@ def recorded(tmp):
                   and asdict(usage) == expected,
                   f"{name} {td.path.name}: final.txt and usage.json "
                   "reproduced")
-        read = commands.READERS.get(name)
+        read = adapter(name).RUNNER.commands
         ran = [c for td in SessionDir(fixture).turns()
                for c in (read(td) if read else [])]
         check(any("tool" in command for command, _ in ran)
               and all(isinstance(code, int) for _, code in ran),
-              f"{name}: commands.py finds the recorded turns' commands, "
+              f"{name}: its reader finds the recorded turns' commands, "
               "their exit statuses")
+
+
+def dispatch(tmp):
+    """commands.py: a session's commands by its runner's reader; none for a
+    runner given by path."""
+    printed = {}
+    for name in ("claude", str(T / "adapter.py")):
+        sdir = SessionDir(tmp / str(len(printed)))
+        shutil.copytree(T / "fixtures" / "claude", sdir.path)
+        sdir.record.write_text(json.dumps({"runner": name}))
+        buf = io.StringIO()
+        with mock.patch.object(sys, "stdout", buf):
+            commands.main([str(sdir.path)])
+        printed[name] = [json.loads(line)
+                         for line in buf.getvalue().splitlines()]
+    check(printed["claude"] and all(r["runner"] == "claude"
+                                    for r in printed["claude"])
+          and printed[str(T / "adapter.py")] == [],
+          "commands.py: by the session's runner; none for one by path")
 
 
 def reply(content="", calls=(), reasoning=None, hit=0, miss=0, out=0):
@@ -135,8 +173,8 @@ class Api:
         return io.BytesIO(json.dumps(step).encode())
 
 
-def deepseek_turn(tmp, api, n=1, extra=()):
-    """Run the deepseek adapter's main against `api` as turn n of the
+def deepseek_api_turn(tmp, api, n=1, extra=()):
+    """Run the deepseek-api adapter's main against `api` as turn n of the
     session in tmp; its exit code and out dir. MCP: test/mcp-server.py as
     `echo`."""
     out = TurnDir.of(tmp / "out", n)
@@ -155,12 +193,13 @@ def deepseek_turn(tmp, api, n=1, extra=()):
             mock.patch("urllib.request.urlopen", api.urlopen), \
             mock.patch("time.sleep"), \
             mock.patch("sys.stderr", io.StringIO()):  # its error reports
-        rc = adapter("deepseek").main()
+        r = adapter("deepseek-api").RUNNER
+        rc = r.turn(runner.receive(r))
     return rc, out
 
 
-def deepseek(tmp):
-    """The deepseek agent loop: tool calls routed and answered, usage
+def deepseek_api(tmp):
+    """The deepseek-api agent loop: tool calls routed and answered, usage
     summed, the conversation kept across turns, errors retried if
     transient."""
     api = Api(reply(reasoning="plan", hit=64, miss=36, out=20, calls=[
@@ -169,14 +208,14 @@ def deepseek(tmp):
                   ("c3", "nope", {}),
                   ("c4", "bash", {"command": r"printf '\267x'"})]),
               reply("done", hit=128, miss=22, out=10))
-    rc, out = deepseek_turn(tmp, api)
+    rc, out = deepseek_api_turn(tmp, api)
     log = read_json(out.path / "transcript.json")
     check(rc == 0 and out.final.read_text() == "done", "answer: exit 0, final")
-    check(list(commands.deepseek(out)) == [("printf hi", 0),
-                                          (r"printf '\267x'", 0)],
-          "commands.py: the transcript's bash commands")
+    read = adapter("deepseek-api").RUNNER.commands
+    check(list(read(out)) == [("printf hi", 0), (r"printf '\267x'", 0)],
+          "its reader: the transcript's bash commands")
     functions = [f["function"]["name"] for f in api.requests[0]["tools"]]
-    check(functions == ["bash", "echo__echo", "echo__exit"],
+    check(functions == ["bash", "echo__echo", "echo__env", "echo__exit"],
           "functions: bash, MCP tools as <server>__<tool>")
     check([r["content"] for r in log[0]["tool_results"]]
           == ["hi", "yo", "ERROR: unknown tool 'nope'", "\ufffdx"],
@@ -194,7 +233,7 @@ def deepseek(tmp):
           "usage.json: summed, cache hit/miss split")
 
     api = Api(http_error(503), reply("again"))
-    rc, out = deepseek_turn(tmp, api, n=2)
+    rc, out = deepseek_api_turn(tmp, api, n=2)
     sent = api.requests[1]["messages"]
     check(rc == 0 and len(api.requests) == 2
           and out.final.read_text() == "again" and len(sent) == 8
@@ -203,8 +242,8 @@ def deepseek(tmp):
 
     api = Api(reply(calls=[("c1", "bash", {"command": "true"})]),
               reply("late", hit=5, miss=5, out=3))
-    rc, out = deepseek_turn(tmp / "wrap", api,
-                            extra=["--max-rounds", "1", "--wrap-up"])
+    rc, out = deepseek_api_turn(tmp / "wrap", api,
+                                extra=["--max-rounds", "1", "--wrap-up"])
     last = api.requests[1]
     check(rc == 0 and out.final.read_text() == "late"
           and last["tool_choice"] == "none"
@@ -216,14 +255,12 @@ def deepseek(tmp):
     api = Api(reply(calls=[("c1", "bash", {"command": "printf x; exit 3"}),
                            ("c2", "bash", {"command": " "})]),
               reply("ok"))
-    rc, out = deepseek_turn(tmp / "commands", api)
-    check(list(commands.deepseek(out))
-          == [("printf x; exit 3", 3), (" ", None)],
-          "commands.py reads the adapter's transcript: an exit status; none "
-          "for the adapter's own ERROR")
+    rc, out = deepseek_api_turn(tmp / "commands", api)
+    check(list(read(out)) == [("printf x; exit 3", 3), (" ", None)],
+          "its reader: an exit status; none for the adapter's own ERROR")
 
     api = Api(http_error(400, b'{"error": {"message": "unknown variant"}}'))
-    rc, out = deepseek_turn(tmp / "fresh", api)
+    rc, out = deepseek_api_turn(tmp / "fresh", api)
     check(rc == 1 and len(api.requests) == 1
           and read_json(out.usage)["stop"] == "api_error"
           and "unknown variant" in out.stderr.read_text(),
@@ -241,14 +278,14 @@ def plain_turn(tmp, model="m"):
                        system_prompt=None, mcp={}, extra=[])
 
 
-def info(env, hosts, model):
-    """--info's JSON, as `runner.receive` prints it."""
+def info(r, model):
+    """--info's JSON, as `runner.receive` prints it; the version not run."""
     buf = io.StringIO()
     argv = ["adapter", "--info", "--model", model]
     with mock.patch.object(sys, "argv", argv), \
             mock.patch.object(sys, "stdout", buf):
         try:
-            runner.receive(env, "v", hosts)
+            runner.receive(replace(r, version="v"))
         except SystemExit:
             pass
     return json.loads(buf.getvalue())
@@ -263,14 +300,18 @@ def auth(tmp):
     claude, codex, opencode = (adapter(n) for n in
                                ("claude", "codex", "opencode"))
     unset = {claude.KEY: "", claude.TOKEN: "", codex.KEY: "",
-             codex.LOGIN: "", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": ""}
+             codex.LOGIN: "", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "",
+             "DISABLE_AUTOUPDATER": ""}
     with mock.patch.dict(os.environ, {**unset, claude.KEY: "k"}):
         keyed = claude.command(plain_turn(tmp / "c1"))
+        pinned = os.environ["DISABLE_AUTOUPDATER"]
     with mock.patch.dict(os.environ, {**unset, claude.TOKEN: "t"}):
         tokened = claude.command(plain_turn(tmp / "c2"))
         memory = os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]
-    check("--bare" in keyed and "--bare" not in tokened and memory == "1",
-          "claude: an API key runs --bare; a token without, auto-memory off")
+    check("--bare" in keyed and "--bare" not in tokened and memory == "1"
+          and pinned == "1",
+          "claude: an API key runs --bare; a token without, auto-memory off; "
+          "the autoupdater off")
 
     now = time.time()
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", time.gmtime(now))
@@ -296,18 +337,39 @@ def auth(tmp):
           and written.stat().st_mode & 0o777 == 0o600,
           "codex: a ChatGPT login copied in; one due for refresh refused")
 
-    shown = info([[claude.KEY, claude.TOKEN]], claude.HOSTS, "haiku")
-    routed = info([], opencode.hosts, "deepseek/deepseek-flash")
+    shown = info(claude.RUNNER, "haiku")
+    routed = info(opencode.RUNNER, "deepseek/deepseek-flash")
+    free = info(opencode.RUNNER, "opencode/big-pickle")
     check(shown["env"] == [[claude.KEY, claude.TOKEN]]
           and shown["hosts"] == ["api.anthropic.com"]
-          and routed["hosts"] == ["models.opencode.ai", "api.deepseek.com"],
-          "--info: credential alternatives; API hosts, by model")
+          and routed["hosts"] == ["models.opencode.ai", "api.deepseek.com"]
+          and routed["env"] == ["DEEPSEEK_API_KEY"] and free["env"] == [],
+          "--info: credential alternatives; API hosts, keys, by model")
+    own = info(adapter("deepseek-api").RUNNER, "deepseek-chat")
+    check(shown["install"] == runner.digest(claude.RUNNER.install)
+          and len(shown["install"]) == 64 and own["install"] is None,
+          "--info: the Install's digest; none for a runner without")
+
+
+def digests():
+    """digest(): equal Installs alike; any field changed, another."""
+    i = runner.Install(upstream="u", script="s", apt=("a",))
+    changed = [replace(i, upstream="u2"), replace(i, script="s2"),
+               replace(i, apt=())]
+    same = runner.Install(upstream="u", script="s", apt=("a",))
+    check(runner.digest(i) == runner.digest(same)
+          and len({runner.digest(x) for x in [i, *changed]}) == 4
+          and runner.digest(None) is None,
+          "digest: an Install's fields, all of them")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="rig-adapters-") as d:
+        runners(Path(d) / "runners")
         recorded(Path(d) / "recorded")
-        deepseek(Path(d) / "deepseek")
+        dispatch(Path(d) / "dispatch")
+        deepseek_api(Path(d) / "deepseek-api")
         auth(Path(d) / "auth")
+        digests()
     print(f"{len(fails)} failed" if fails else "all passed")
     sys.exit(1 if fails else 0)

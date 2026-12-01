@@ -14,19 +14,34 @@ Paths below: from the repo root; commands run there.
 
 On PATH:
 
-- uv
-- ruff, pyright — any recent version
-- cc — for `dev/check`, `test/props.py` (skipped without)
-- docker — for `test/run.py`, `test/props.py`
+- uv — the rest of the Python tooling (ruff, pyright, Hypothesis) is the dev group's, locked in `uv.lock`; bump one: `uv lock --upgrade-package NAME`
+- cc — for `dev/check`, the property tests (skipped without)
+- docker — for `test/run.py`, the property tests' `docker`-marked ones
 
 ## Run checks and tests
 
 ```sh
-dev/check                  # ruff + pyright, all Python files; the shim's C
-uv run test/adapters.py    # the runner adapters; no docker
-uv run test/run.py         # the rig end to end; docker: the rig's image
-uv run test/props.py       # properties (Hypothesis); docker: the rig's image
+dev/check                      # ruff + pyright, all Python files; the shim's C
+uv run test/adapters.py        # the runner adapters; no docker
+uv run test/run.py             # the rig end to end; docker: the rig's image
+uv run pytest                  # properties (Hypothesis), test/props/; docker: the rig's images
+uv run pytest -m 'not docker'  # those without docker
 ```
+
+CI (`.github/workflows/ci.yml`) runs these on every push; macOS without docker.
+
+## Releasing
+
+```sh
+f=skills/agent-vivisection/SKILL.md
+v=0.2.0                        # the new version, per VERSIONING.md
+vim $f                         # set metadata.version frontmatter to $v
+git commit -m v$v $f
+git tag v$v
+git push origin main v$v
+```
+
+After the push, monitor that the CI that was triggered passes — on the tag, it also checks the tag against `metadata.version`.
 
 ## Python code: guidelines, style
 

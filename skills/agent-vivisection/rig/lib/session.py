@@ -3,7 +3,9 @@
 Shared by the rig, which writes the session dir; runner adapters, whose out
 dir becomes a turn dir; and readers such as summarize."""
 import json
+import os
 import signal
+import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePath
@@ -16,16 +18,36 @@ Credential = str | list[str]
 ToolKind = Literal["tool", "mcp"]  # a CLI, on PATH; a stdio MCP server
 Fault = Literal["killed", "interrupted", "no_usage", "no_model_calls",
                 "no_final"]  # TurnDir.faults
+# why the copy-out left an entry out of the turn dir (TurnStats.dropped):
+# a link leading out of its dir or past resolving, or a hard link to what
+# is not a file there; a FIFO or device; a path out of the dir; anything at
+# one of the rig's own paths (TurnDir.rig_paths)
+Dropped = Literal["link", "special", "outside", "rig_path"]
 KILLED = 128 + signal.SIGKILL  # a turn's exit: its adapter SIGKILLed
 
 
 def read_json(path: Path, default=None) -> Any:
-    """The file's JSON; `default` if the file is missing."""
-    return json.loads(path.read_text()) if path.exists() else default
+    """The file's JSON; `default` if no file is there — a dir or FIFO an
+    AUT made under its name neither."""
+    return json.loads(path.read_text()) if path.is_file() else default
 
 
 def write_json(path: Path, value) -> None:
-    path.write_text(json.dumps(value, indent=2) + "\n")
+    write_file(path, (json.dumps(value, indent=2) + "\n").encode())
+
+
+def write_file(path: Path, data: bytes) -> None:
+    """Put a file in place whole: what was at its path — a link too —
+    replaced, not followed."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with open(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def jsonl(path: Path) -> Iterator[Any]:
@@ -73,9 +95,16 @@ class TurnDir(Generic[P]):
         """The turn's number, from the dir's name."""
         return int(self.path.name.removeprefix(TURN_PREFIX))
 
+    def rig_paths(self) -> list[P]:
+        """Its paths the rig fills on the host, past the copy-out — never
+        the adapter's: what the AUT left at one is dropped."""
+        return [self.prompt, self.stats, self.trace, self.egress, self.work]
+
     def transcripts(self) -> list[Path]:
-        """Runner-native event streams, whatever their format."""
-        return sorted(Path(self.path).glob("transcript.*"))
+        """Runner-native event streams, whatever their format: files, not
+        links or dirs the AUT made under such a name."""
+        return sorted(p for p in Path(self.path).glob("transcript.*")
+                      if p.is_file() and not p.is_symlink())
 
     def faults(self) -> list[Fault]:
         """Signs the turn did not run as meant — check before counting it:
@@ -104,7 +133,8 @@ class SessionDir:
     def __init__(self, path: Path):
         self.path = path
         self.record = path / "session.json"  # Session
-        # paths the session changed in the container, the rig's own excluded
+        # paths the session changed in the container, the rig's own excluded;
+        # characters not printable escaped (rig.py printable)
         self.fs_diff = path / "fs-diff.txt"
 
     def exists(self) -> bool:
@@ -160,7 +190,7 @@ class Egress:
 
     network: str  # the session's, internal
     proxy: str  # the sidecar container, running lib/egress.py
-    allow: list[str] = field(default_factory=list)  # hosts, as --allow-host's
+    allow: list[str] = field(default_factory=list)  # rules, as --allow-host's
     seen: int = 0  # lines of the sidecar's log taken by earlier turns
 
 
@@ -177,14 +207,15 @@ class Session:
     tools: dict[str, Tool]
     # --file's: path in the work dir -> the host file or dir copied there
     files: dict[str, str] = field(default_factory=dict)
-    env: list[str]  # --env NAME's: credential names
-    settings: dict[str, str] = field(default_factory=dict)  # --env NAME=VALUE's
+    env: dict[str, str] = field(default_factory=dict)  # --env's
+    env_secrets: list[str] = field(default_factory=list)  # --env-secret's
     labels: dict[str, str] = field(default_factory=dict)  # --label's
     system_prompt: str | None  # --system-prompt's text
     turns: int = 0
     runner_version: str | None = None  # the agent CLI's, from --info
-    # the rig checkout's `git describe --always --dirty`, a dirty tree's diff
-    # hash appended; None: not a git checkout
+    # the skill repo's checkout: its `git describe`, a dirty tree's diff hash
+    # appended; an installed copy: SKILL.md's version, "or later"; None:
+    # neither
     rig_revision: str | None = None
     # the shim's sha256, its CLI tools' PATH entry; None: no CLI tool, or a
     # session that predates the field
@@ -233,7 +264,11 @@ class TurnStats:
     # (read the shim, rig files); a heuristic — `ls /opt` alone
     # goes unflagged
     probe_aware: int
-    redacted: list[str]  # files a credential value was scrubbed from
+    # paths a credential value was scrubbed from, its contents or name; as
+    # scrubbed
+    redacted: list[str]
+    # what the copy-out left out of the turn dir, by path in it: why
+    dropped: dict[str, Dropped]
     # requests the egress filter refused, {host:port: count}; None: an open
     # network
     egress_denied: dict[str, int] | None = None

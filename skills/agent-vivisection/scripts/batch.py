@@ -35,10 +35,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 RIG = Path(__file__).resolve().parent.parent / "rig"
-if sys.version_info < (3, 11):
-    sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
-             f"not {sys.version.split()[0]}")
-sys.path.insert(0, str(RIG / "lib"))  # the module below
+sys.path.insert(0, str(RIG / "lib"))  # the modules below
+import floor  # noqa: F401
 from session import SessionDir, read_json
 
 STDERR_TAIL = 500

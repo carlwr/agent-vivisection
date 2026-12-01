@@ -1,9 +1,12 @@
 """The rig's runner-adapter contract, shared by adapters: receive the turn
 the rig passes, run the agent CLI, write the turn's outputs.
 
-An adapter wrapping an agent CLI calls `main` with its Command and Collect;
-others compose the parts (`receive`, `finish`, `Mcp`)."""
+An adapter — a runner dir's: the rig's README, Runners — defines `RUNNER`,
+a Runner, and runs `main(RUNNER)` as a script. One wrapping an agent CLI
+takes its turns with `cli`; others compose the parts (`finish`, `Mcp`)."""
 import argparse
+import hashlib
+import importlib.util
 import json
 import os
 import signal
@@ -21,6 +24,7 @@ from session import Credential, TurnDir, jsonl, write_json
 
 # the AUT's work dir, in the container — image/Dockerfile makes it
 WORK = PurePosixPath("/home/user/work")
+RUNNERS = Path(__file__).resolve().parent.parent / "runners"  # on the host
 TIMED_OUT = 124  # exit code, as timeout(1)'s
 # a request to stop the turn early — e.g. the rig's, itself interrupted:
 # what has run is still recorded
@@ -73,19 +77,74 @@ class Usage:
 
 
 class Info(TypedDict):
-    """--info's: the runner, as the rig needs it before a session's turns."""
+    """--info's: the runner, as the rig needs it before a session's turns —
+    its Runner's fields, for the session's model."""
 
     version: str
-    env: list[Credential]  # for the rig to forward
-    hosts: list[str]  # the API hosts it reaches, for the egress filter
+    env: list[Credential]  # credentials
+    hosts: list[str]
+    install: str | None  # digest(install)
 
 
-# an adapter's parts, for `main`
+# a Runner's parts; Env, Hosts by model: --info gets --model
 Version = list[str] | str  # a string, or argv printing it
-Hosts = Iterable[str] | Callable[[str], Iterable[str]]  # or by model
+Env = list[Credential] | Callable[[str], list[Credential]]
+Hosts = Iterable[str] | Callable[[str], Iterable[str]]
+TakeTurn = Callable[[Turn], int]  # runs the turn, writes its outputs; exit
+# a copied-out turn's shell commands, from its transcript: (command line,
+# exit status or None)
+Commands = Iterator[tuple[str, int | None]]
+Reader = Callable[[TurnDir[Path]], Commands]
 Command = Callable[[Turn], list[str]]  # the turn -> the agent CLI's argv
 # transcript events -> final text, usage
 Collect = Callable[[list[Any], Turn], tuple[str | None, Usage]]
+
+
+@dataclass(frozen=True, kw_only=True)
+class Install:
+    """A runner's agent CLI, as `rig build` installs it: a layer of the
+    image, for the runners in runners/ (rig.py runner_layers)."""
+
+    # where the CLI comes from, its latest at each build: the script's
+    # $UPSTREAM
+    upstream: str
+    # bash, -euo pipefail, as the AUT's user: puts the CLI in ~/.local/bin
+    script: str
+    apt: tuple[str, ...] = ()  # Debian packages it needs, installed first
+
+
+@dataclass(frozen=True, kw_only=True)
+class Runner:
+    """An adapter's RUNNER. No defaults: each runner decides each."""
+
+    credentials: Env  # for the rig to forward
+    hosts: Hosts  # the API hosts it reaches, for the egress filter
+    version: Version
+    install: Install | None  # None: nothing to install
+    turn: TakeTurn  # `cli(...)`, or the runner's own
+    commands: Reader | None  # for scripts/commands.py; None: not read
+
+
+def digest(install: Install | None) -> str | None:
+    """An Install's identity, as the image's labels record it."""
+    if install is None:
+        return None
+    text = json.dumps(asdict(install), sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def load(adapter: Path) -> Runner:
+    """An adapter's RUNNER, its module run — not as __main__; TypeError if
+    it defines none."""
+    spec = importlib.util.spec_from_file_location(
+        f"{adapter.parent.name}_adapter", adapter)
+    assert spec and spec.loader  # a .py path given
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    found = getattr(module, "RUNNER", None)
+    if not isinstance(found, Runner):
+        raise TypeError(f"{adapter}: defines no RUNNER, a runner.Runner")
+    return found
 
 
 def die(msg: str) -> NoReturn:
@@ -94,10 +153,9 @@ def die(msg: str) -> NoReturn:
     sys.exit(2)
 
 
-def receive(env: list[Credential], version: Version, hosts: Hosts = ()
-            ) -> Turn:
+def receive(r: Runner) -> Turn:
     """The turn, from the rig's arguments. With --info instead: print Info
-    as JSON and exit — `hosts` by model: --info gets --model."""
+    as JSON and exit."""
     p = argparse.ArgumentParser()
     p.add_argument("--info", action="store_true")
     for opt in ("--model", "--prompt-file", "--out-dir", "--mcp"):
@@ -110,9 +168,13 @@ def receive(env: list[Credential], version: Version, hosts: Hosts = ()
     cut = argv.index("--") if "--" in argv else len(argv)
     args = p.parse_args(argv[:cut])
     if args.info:
-        reach = hosts(args.model or "") if callable(hosts) else hosts
-        info: Info = {"version": version_of(version), "env": env,
-                      "hosts": list(reach)}
+        model = args.model or ""
+        env, hosts = r.credentials, r.hosts
+        info: Info = {"version": version_of(r.version),
+                      "env": env(model) if callable(env) else env,
+                      "hosts": list(hosts(model) if callable(hosts)
+                                    else hosts),
+                      "install": digest(r.install)}
         print(json.dumps(info))
         sys.exit(0)
     if not (args.model and args.prompt_file and args.out_dir and args.mcp) \
@@ -225,21 +287,26 @@ def finish(turn: Turn, final: str | None, usage: Usage) -> None:
     write_json(turn.out.usage, asdict(usage))
 
 
-def main(env: list[Credential], version: Version, command: Command,
-         collect: Collect, hosts: Hosts = ()) -> NoReturn:
-    """An adapter around an agent CLI. `env`, `version`, `hosts`: as for
-    `receive`."""
-    turn = receive(env, version, hosts)
-    rc = run(command(turn), turn)
-    try:
-        final, usage = collect(list(events(turn)), turn)
-    except Exception:  # a broken transcript still yields outputs
-        with open(turn.out.stderr, "a") as f:
-            f.write("adapter: collecting outputs failed\n")
-            f.write(traceback.format_exc())
-        final, usage = "", Usage()
-    finish(turn, final, usage)
-    sys.exit(rc)
+def cli(command: Command, collect: Collect) -> TakeTurn:
+    """A turn of an agent CLI: `command`'s argv run, `collect` reading its
+    transcript."""
+    def take(turn: Turn) -> int:
+        rc = run(command(turn), turn)
+        try:
+            final, usage = collect(list(events(turn)), turn)
+        except Exception:  # a broken transcript still yields outputs
+            with open(turn.out.stderr, "a") as f:
+                f.write("adapter: collecting outputs failed\n")
+                f.write(traceback.format_exc())
+            final, usage = "", Usage()
+        finish(turn, final, usage)
+        return rc
+    return take
+
+
+def main(r: Runner) -> NoReturn:
+    """An adapter run by the rig: --info, or a turn."""
+    sys.exit(r.turn(receive(r)))
 
 
 # --- for `collect`: transcript events are runner-native JSON ---

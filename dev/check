@@ -7,9 +7,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 status=0
-ruff check || status=1
-uv sync --frozen --quiet  # pyright reads uv's venv: the dev group
-pyright || status=1
+uv run --frozen --quiet ruff check || status=1
+uv run --frozen --quiet pyright || status=1
 tmp=$(mktemp -d)
 uv run --frozen --quiet python skills/agent-vivisection/rig/rig.py shim \
   --strict "$tmp/shim" || status=1

@@ -4,10 +4,12 @@ import json
 import os
 import uuid
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 import runner
 from runner import Usage, first, last, select
+from session import TurnDir, jsonl
 
 KEY, TOKEN = "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"
 HOSTS = ["api.anthropic.com"]
@@ -24,6 +26,7 @@ def command(turn: runner.Turn) -> list[str]:
     else:
         bare = []
         os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+    os.environ["DISABLE_AUTOUPDATER"] = "1"  # the image's build is the one run
     cmd = ["claude", "-p", *bare, "--model", turn.model,
            "--output-format", "stream-json", "--verbose",
            "--setting-sources", "", "--strict-mcp-config",
@@ -74,6 +77,28 @@ def collect(events: list[Any], turn: runner.Turn
     )
 
 
+def commands(td: TurnDir[Path]) -> runner.Commands:
+    """Its Bash calls; exit: 1 for an error result, else 0 — the code itself
+    is not kept."""
+    calls, errors = [], {}
+    for e in jsonl(td.transcript):
+        content = (e.get("message") or {}).get("content")
+        for c in content if isinstance(content, list) else []:
+            if c.get("type") == "tool_use" and c.get("name") == "Bash":
+                calls.append(c)
+            elif c.get("type") == "tool_result":
+                errors[c.get("tool_use_id")] = bool(c.get("is_error"))
+    for c in calls:
+        err = errors.get(c.get("id"))
+        yield ((c.get("input") or {}).get("command", ""),
+               None if err is None else int(err))
+
+
+RUNNER = runner.Runner(
+    credentials=[[KEY, TOKEN]], hosts=HOSTS, version=["claude", "--version"],
+    install=runner.Install(upstream="https://claude.ai/install.sh",
+                           script='curl -fsSL "$UPSTREAM" | bash -s latest'),
+    turn=runner.cli(command, collect), commands=commands)
+
 if __name__ == "__main__":
-    runner.main([[KEY, TOKEN]], ["claude", "--version"], command, collect,
-                HOSTS)
+    runner.main(RUNNER)

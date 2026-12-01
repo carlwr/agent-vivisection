@@ -1,0 +1,130 @@
+# The repo README's architecture image, detailed variant: the rig as
+# built. architecture-dark.d2 is its dark variant. Render: see README.md
+# beside this file.
+#
+# Layout: TALA, every shape pinned by top/left; TALA routes the edges.
+# A child's top/left is relative to its container.
+#
+# host: a plain shape, declared first to sit behind what it encloses. As
+# a container it would pad 60px a side, and TALA routes edges awkwardly
+# out of a container's nodes.
+#
+# Classes and colors: style.d2.
+
+...@style
+
+host: host {class: machine; top: 0; left: 0; width: 1100; height: 360}
+
+you: you {class: [node; user]; width: 56; height: 80; top: 70; left: 50}
+
+orchestrator: |md
+  **orchestrator**\
+  your agent + this skill
+| {class: [node; box; orchestrator]; top: 60; left: 200}
+
+rig: |md
+  **rig** `rig/rig.py`\
+  build · start · turn · stop
+| {class: [node; box; infra]; top: 230; left: 300}
+
+sessiondir: |md
+  **session dir**\
+  `session.json`: the setup\
+  `turn-N/`: prompt, answer, usage,\
+  transcript, traces, egress log,\
+  stats, work dir\
+  `fs-diff.txt`
+| {class: [node; record]; top: 60; left: 720; width: 340}
+
+image: |md
+  **image** `aut-rig`\
+  Debian, agent CLIs
+| {class: [node; box; infra]; top: 420; left: 850}
+
+egress: |md
+  **egress filter**\
+  sidecar
+| {class: [node; box; infra]; style.multiple: true; top: 800; left: 40}
+
+api: model API {
+  class: [node; remote]
+  width: 150
+  height: 90
+  top: 1080
+  left: 25
+}
+
+session: AUT container, one per session {
+  class: session
+  label.near: top-right
+  top: 560
+  left: 220
+
+  adapter: |md
+    **runner adapter**\
+    `adapter.py`
+  | {class: [node; box; aut]; top: 0; left: 0; width: 190}
+  agent: |md
+    **agent CLI**\
+    e.g. `claude -p`
+  | {class: [node; box; aut]; top: 150; left: 0; width: 190}
+  transcript: |md
+    **transcript**\
+    answer, usage
+  | {class: [node; record]; top: 410; left: 0; width: 190}
+
+  trace: |md
+    **trace**\
+    argv, output, exit
+  | {class: [node; record]; top: 0; left: 260; width: 200}
+  shim: |md
+    **shim**\
+    as `mycli`, on PATH
+  | {class: [node; box; tracing]; top: 150; left: 260; width: 200}
+  proxy: |md
+    **mcp-proxy**\
+    as the MCP server
+  | {class: [node; box; tracing]; top: 270; left: 260; width: 200}
+  mcptrace: |md
+    **MCP trace**\
+    each message
+  | {class: [node; record]; top: 410; left: 260; width: 200}
+
+  cli: |md
+    **your CLI**\
+    the real binary
+  | {class: [node; box; tool]; top: 150; left: 530; width: 200}
+  mcp: |md
+    **your MCP server**\
+    the real binary
+  | {class: [node; box; tool]; top: 270; left: 530; width: 200}
+
+  isolation: |md
+    non-root, no capabilities\
+    no bind mounts\
+    network: egress filter only
+  | {class: note; top: 420; left: 520}
+
+  adapter -> agent: runs {class: flow}
+  agent -> shim: bash {class: flow}
+  shim -> cli: runs {class: flow}
+  shim -> trace: {class: flow}
+  agent -> proxy: stdio {class: flow}
+  proxy -> mcp: stdio {class: flow}
+  proxy -> mcptrace: {class: flow}
+  agent -> transcript: {class: flow}
+}
+
+you -> orchestrator: prompt {class: flow}
+orchestrator -> you: report {class: flow}
+orchestrator -> rig: runs {class: flow}
+rig -> sessiondir: writes {class: flow}
+sessiondir -> orchestrator: reads {class: flow}
+
+rig -> image: build {class: flow}
+rig -> session: "copy in: tools, files, prompt" {class: flow}
+rig -> session.adapter: docker exec {class: flow}
+session -> rig: "copy out: records, work dir" {class: flow}
+
+session.agent -> egress: HTTPS {class: [flow; net]}
+egress -> api: API hosts only {class: [flow; net]}

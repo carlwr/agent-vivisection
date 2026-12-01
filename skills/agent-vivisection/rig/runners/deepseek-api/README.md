@@ -1,4 +1,4 @@
-# Runner: deepseek
+# Runner: deepseek-api
 
 Deepseek chat-completions API, direct; agent loop in the adapter. API-key auth: `DEEPSEEK_API_KEY`.
 

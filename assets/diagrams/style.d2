@@ -1,0 +1,70 @@
+# The diagrams' shared style: layout, background, classes — every color
+# they use. style-dark.d2 recolors it. A diagram spreads this file; its
+# dark variant spreads the diagram, then style-dark.d2.
+
+vars: {
+  d2-config: {
+    layout-engine: tala
+    pad: 20
+    # markdown code spans' background
+    theme-overrides: {N6: "#E2E8F0"}
+  }
+}
+
+style.fill: "#FFFFFF"
+
+classes: {
+  node: {style: {stroke-width: 2; font-color: "#0F172A"; font-size: 18}}
+  box: {shape: rectangle; style.border-radius: 8}
+  flow: {
+    style: {
+      stroke: "#475569"
+      stroke-width: 2
+      font-color: "#475569"
+      font-size: 18
+    }
+  }
+  # with flow: network traffic
+  net: {style.stroke-dash: 4}
+  note: {shape: text; style: {font-color: "#334155"; font-size: 18}}
+
+  # neutrals
+  user: {shape: person; style: {fill: "#F1F5F9"; stroke: "#334155"}}
+  # a container, one per session
+  session: {
+    style: {
+      multiple: true
+      fill: "#F8FAFC"
+      stroke: "#64748B"
+      stroke-width: 2
+      border-radius: 10
+      font-color: "#334155"
+      font-size: 18
+      bold: true
+    }
+  }
+  remote: {shape: cloud; style: {fill: "#F8FAFC"; stroke: "#64748B"}}
+  # the rig's own parts
+  infra: {style: {fill: "#F1F5F9"; stroke: "#475569"}}
+  # a machine's bounds
+  machine: {
+    label.near: top-left
+    style: {
+      fill: "#FFFFFF"
+      stroke: "#94A3B8"
+      stroke-width: 2
+      stroke-dash: 5
+      border-radius: 12
+      font-color: "#475569"
+      font-size: 18
+      bold: true
+    }
+  }
+
+  # a hue per concept
+  orchestrator: {style: {fill: "#EFF6FF"; stroke: "#2563EB"}}
+  aut: {style: {fill: "#F5F3FF"; stroke: "#7C3AED"}}
+  tracing: {style: {fill: "#FFF1F2"; stroke: "#E11D48"}}
+  tool: {style: {fill: "#ECFDF5"; stroke: "#059669"}}
+  record: {shape: page; style: {fill: "#FFFBEB"; stroke: "#D97706"}}
+}

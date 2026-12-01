@@ -1,0 +1,81 @@
+# DEVELOPMENT.md's checks and tests: Linux with docker (the engine the
+# runner images bring: Docker CE), macOS without (no nested virtualization)
+name: ci
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # uv's Python builds, current patches — not an older one a runner image
+  # has (macos-15: 3.11.9, which floor.py refuses)
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  linux:
+    name: ${{ matrix.os }}  # README.md's badges find a job by its name
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:  # a job per runner; Pythons spread over them
+        include:
+          - os: ubuntu-24.04
+            python: "3.11"
+          - os: ubuntu-24.04-arm
+            python: "3.11"
+          - os: ubuntu-26.04
+            python: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: the distro's python3, by floor.py (a notice; never fails)
+        run: |
+          v=$(/usr/bin/python3 -V)
+          if err=$(/usr/bin/python3 skills/agent-vivisection/rig/rig.py \
+              --help 2>&1 >/dev/null); then
+            echo "::notice::$v: accepted"
+          else
+            echo "::notice::$v: refused: $err"
+          fi
+      - run: uv lock --check
+      - run: dev/check
+      - run: uv run test/adapters.py
+      - run: uv run skills/agent-vivisection/rig/rig.py build
+      - run: uv run pytest
+      - run: uv run test/run.py
+
+  macos:
+    name: ${{ matrix.os }}  # as linux's
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:  # as linux's
+        include:
+          - os: macos-15
+            python: "3.11"
+          - os: macos-26
+            python: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv lock --check
+      - run: dev/check
+      - run: uv run test/adapters.py
+      - run: uv run pytest -m "not docker"

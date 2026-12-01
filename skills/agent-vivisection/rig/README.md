@@ -7,7 +7,7 @@ Knows sessions, turns, tools, runners. Knows nothing of what a session is for.
 ## Requirements
 
 - a docker engine reachable via `docker` — any engine; on macOS e.g. colima (a Linux VM running Docker; the `docker` CLI talks to it)
-- Python 3.11+ on the host — the image brings its own; macOS's bundled python3 may be older
+- Python on the host that `lib/floor.py` accepts — which, and why: there; the image brings its own; macOS's bundled python3 is older
 - tools under test: Linux executables for the engine's architecture, or `#!` scripts — `rig start` rejects others
 - engine memory for parallel sessions: an agent CLI can grow past 1 GB (opencode) — past the engine's memory its OOM killer SIGKILLs agents: turn exit 137, the engine's kernel log names the process
 
@@ -49,9 +49,9 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
   - an MCP server: its `tools/call` requests, all its tools together — other methods pass uncounted
   - a call by the real binary's path: neither counted nor traced
 - `--system-prompt`: what each runner still adds — its README
-- credentials — the runner's own (its README), and `--env NAME`'s:
+- credentials — the runner's own (its README), and `--env-secret`'s:
   - read from the caller's env at each `rig turn`, not at start
-  - values redacted from copied-out files; `turn.json` `.redacted` lists the files
+  - values redacted from copied-out files, their contents and names — `turn.json` `.redacted` lists them, by name as redacted; not from `fs-diff.txt`: `rig stop` holds no values
   - a value too short to redact without garbling them: `rig turn` refuses
   - a runner's alternatives (an API key or a subscription login): the first set at the first turn, for the whole session — `session.json` `.credentials`
 - a `rig turn` interrupted — SIGTERM, SIGINT, SIGHUP, e.g. a caller's timeout: the adapter asked to stop, the turn recorded with what ran (`turn.json` `.interrupted`; fault `interrupted`)
@@ -64,10 +64,18 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - layout and records — `session.json`, `turn-N/`, `turn.json`: `lib/session.py`
 - trace records: `lib/trace.schema.json`, `lib/mcp-trace.schema.json`
 
+Copy-out — per turn, the adapter's out dir and the work dir, both the AUT's to write, into `turn-N/` as data (`extract` in `rig.py`):
+
+- dropped, each in `turn.json` `.dropped` with why: links leading out of their dir — absolute, `..` — or past resolving; FIFOs, devices; whatever sits at a path the rig writes itself (`TurnDir.rig_paths`)
+- kept: links within the dir; files as written, the owner's exec bit too — an AUT-built executable lands executable
+- cleared: setuid, setgid, group and other write bits
+- a link at the out dir or work dir itself: followed, within the container
+
 ## What the AUT sees
 
 - the image, its prompt, its tools on PATH, its work dir's seeds — nothing else from the host: no bind mounts; files are copied in and out, so session dirs work wherever the engine's shared folders end
 - a fresh `HOME` per session: no config, memory or history crosses sessions
+- a non-root user, in a container without capabilities — root's in it neither — where setuid gains nothing, its processes capped: `CONFINED` in `rig.py`; the egress sidecar and `rig exec`'s alike
 - the network — HTTPS to its runner's API hosts only: Network, below
 - the trace mechanics, if it looks: a tool's PATH entry is the shim, a binary under the tool's name; its config, under `/opt/rig`, names the real binary; running that binary directly bypasses the trace (check transcripts); its looking flagged: `turn.json` `.probe_aware`
   - an image command traced in place keeps its own path: called by it, the shim is bypassed
@@ -76,13 +84,15 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - a CLI run through the shim as without it, but for what `shim.c`'s header lists
 - MCP servers through its agent CLI only — launched via `lib/mcp-proxy.py`, binaries off PATH
 - its runner's credentials — the agent CLI runs as the AUT's user (redaction: Usage, above)
+  - its tools — CLIs, MCP servers — start without them, but for those `--env-secret` names too: a speed bump, not a wall — the same user reads the agent's `/proc/PID/environ` and credential files (codex: `auth.json`)
 
 ## Network
 
 - the AUT's container: on an internal network, no route out
 - its proxy env: a sidecar running `lib/egress.py`, itself on the default network
-- allowed: HTTPS to the runner's API hosts (its adapter's `--info`) and `rig start --allow-host`'s
-- refused: other hosts (403), plain HTTP, names outside the session network (no DNS)
+- allowed: HTTPS to the runner's API hosts (its adapter's `--info`) and `rig start --allow-host`'s — on port 443, another where a rule names it
+- refused: other hosts and ports (403), plain HTTP, names outside the session network (no DNS)
+- `--allow-host '*'`: resolved by the sidecar, public addresses only, the address checked the one dialled — the LAN, the engine's host (`host.docker.internal`), cloud metadata: only by a rule naming them
 - per turn: `egress.jsonl` — every request; `turn.json` `egress_denied` — refusals, by `host:port`
 - a refusal: the AUT reaching out (a download, a docs fetch), or its agent CLI's background traffic — seen hosts: runner READMEs
 - not closed: the allowed API hosts — an AUT holding its runner's credential can call the model API itself
@@ -91,10 +101,12 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 
 ## Runners
 
-`runners/<name>/adapter.py`, run inside the container.
+A runner is a dir, `runners/<name>/`:
 
-- the contract — arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`
-- per-runner auth, models, pass-through `-- ARGS` and caveats: `runners/<name>/README.md`
+- `adapter.py`, run inside the container — it defines `RUNNER`, a `Runner`: its agent CLI's `Install` among its fields
+- `README.md`: its auth, models, pass-through `-- ARGS` and caveats
+
+A new or changed runner: `rig build` installs its CLI (Image, below). The contract — `Runner`, arguments in, files out, exit codes — and its shared implementation: `lib/runner.py`. `rig start --runner PATH`: an adapter outside `runners/`, alike — but `rig build` installs only the CLIs of those in `runners/`.
 
 ## usage.json
 
@@ -123,10 +135,11 @@ rig start "$s" --variant zsh ...
 - hidden commands sit in a rig dir: an AUT that searches the filesystem still finds them (seen: an AUT running a hidden interpreter from there)
 - removed: deleted, dangling symlinks too, man pages kept; the build fails if a binary of that name remains elsewhere
 - the rig's python3 survives `--hide`
-- `rig build --refresh` leaves variants stale; `rig start` refuses them, naming the rebuild command
+- a base rebuild — `--refresh`, a new or changed runner — leaves variants stale; `rig start` refuses them, naming the rebuild command
 
 ## Image
 
-- `image/Dockerfile`; agent CLI versions are build args, default latest
+- `image/Dockerfile`, then a layer per runner in `runners/`: its CLI, by its `Install` — the upstream's latest at `rig build`
+- `rig start` refuses a runner whose `Install` the image lacks: new or changed since the build
 - the shim: `shim.c`, built at `rig start` by the Dockerfile's builder stage — its own image, made by `rig build` — and cached by source, flags and builder in `~/.cache/agent-vivisection` (`$XDG_CACHE_HOME`)
 - `session.json` `.image_id`, `.runner_version`, `.rig_revision`, `.shim_sha256`: pin those when comparing runs

@@ -12,6 +12,7 @@ from typing import Any
 
 import runner
 from runner import Usage, last, select, total
+from session import TurnDir, jsonl
 
 KEY, LOGIN = "OPENAI_API_KEY", "CODEX_AUTH_JSON"
 # the API's, and ChatGPT's — why: README
@@ -136,6 +137,29 @@ def collect(events: list[Any], turn: runner.Turn
     )
 
 
+def commands(td: TurnDir[Path]) -> runner.Commands:
+    for e in jsonl(td.transcript):
+        it = e.get("item") or {}
+        if e.get("type") == "item.completed" and \
+                it.get("type") == "command_execution":
+            yield it.get("command", ""), it.get("exit_code")
+
+
+# the package, not the bare binary: the shell tool needs its sibling helpers
+INSTALL = """\
+d=$HOME/.local/share/codex
+mkdir -p "$d"
+curl -fsSL "$UPSTREAM/codex-package-$(uname -m)-unknown-linux-musl.tar.gz" \\
+  | tar -xz -C "$d" --exclude=codex-resources/voice
+ln -s "$d/bin/codex" ~/.local/bin/
+"""
+
+RUNNER = runner.Runner(
+    credentials=[[KEY, LOGIN]], hosts=HOSTS, version=["codex", "--version"],
+    install=runner.Install(
+        upstream="https://github.com/openai/codex/releases/latest/download",
+        script=INSTALL),
+    turn=runner.cli(command, collect), commands=commands)
+
 if __name__ == "__main__":
-    runner.main([[KEY, LOGIN]], ["codex", "--version"], command, collect,
-                HOSTS)
+    runner.main(RUNNER)

@@ -23,18 +23,30 @@ import time
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, overload
+from typing import IO, Any, Literal, overload
 
 RIG = Path(__file__).resolve().parent
-if sys.version_info < (3, 11):
-    sys.exit(f"{Path(__file__).name}: needs Python 3.11+, "
-             f"not {sys.version.split()[0]}")
 sys.path.insert(0, str(RIG / "lib"))  # the modules below
+import floor  # noqa: F401  # first: the version guard
+
+# isort: split
+import egress
 import rawtrace
 import tracelog
-from runner import TIMED_OUT, WORK, Info, Interrupted, interruptible
+from runner import (
+    RUNNERS,
+    TIMED_OUT,
+    WORK,
+    Info,
+    Install,
+    Interrupted,
+    digest,
+    interruptible,
+)
+from runner import load as load_runner
 from session import (
     Credential,
+    Dropped,
     Egress,
     Session,
     SessionDir,
@@ -42,6 +54,8 @@ from session import (
     ToolKind,
     TurnDir,
     TurnStats,
+    jsonl,
+    write_file,
 )
 
 IMAGE = os.environ.get("RIG_IMAGE", "aut-rig")
@@ -49,8 +63,10 @@ BASE = f"{IMAGE}:latest"
 BUILDER = f"{IMAGE}-builder:latest"  # image/Dockerfile's builder stage
 CONTAINER_PREFIX = "aut-rig-"
 
-# image labels on a variant: its spec, the build args that made it, the id
-# of the base it was built on
+# image labels — on the base, and so its variants: the runners built in,
+# {name: digest(Install)}; on a variant: its spec, the build args that made
+# it, the id of the base it was built on
+RUNNERS_LABEL = "rig.runners"
 SPEC_LABEL = "rig.variant"
 BUILD_LABEL = "rig.build"
 BASE_LABEL = "rig.base"
@@ -95,6 +111,10 @@ COMPILE = 'cat >/tmp/s.c && cc "$@" -o /tmp/s /tmp/s.c >&2 && cat /tmp/s'
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all",
             "-static-libasan", "-static-libubsan", "-g", "-O1"]
 
+# a runner's Install.apt, as root: sh -c APT_INSTALL apt PACKAGE...
+APT_INSTALL = ('apt-get update && apt-get install -y --no-install-recommends '
+               '"$@" && rm -rf /var/lib/apt/lists/*')
+
 MCP_CALL = f"""\
 #!/bin/sh
 exec {" ".join(PY)} {LIB / "mcp-call.py"} "$@"
@@ -109,9 +129,13 @@ PROXY_ENV = {**dict.fromkeys(("HTTPS_PROXY", "https_proxy", "HTTP_PROXY",
                               "http_proxy"), EGRESS_URL),
              **dict.fromkeys(("NO_PROXY", "no_proxy"), "localhost,127.0.0.1")}
 AUT_HOST = "aut"  # the AUT container's name on the session network
-# where the AUT's commands run: no core dumps, as in a typical login shell —
-# the engine's default lets a crashing CLI drop core files in the work dir
-AUT_LIMITS = ["--ulimit", "core=0"]
+# where the AUT's commands run, and the egress sidecar: no capabilities —
+# the rig's root steps touch only root's own files — no privileges gained
+# by setuid, a process cap against fork bombs; no core dumps, as in a
+# typical login shell — the engine's default lets a crashing CLI drop core
+# files in the work dir
+CONFINED = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", "4096", "--ulimit", "core=0"]
 
 # an AUT that read the shim (its strings) or the rig's files leaves their
 # internals in its transcript
@@ -346,7 +370,7 @@ def find_adapter(runner):
     if "/" in runner:
         adapter = Path(runner)
     else:
-        adapter = RIG / "runners" / runner / "adapter.py"
+        adapter = RUNNERS / runner / "adapter.py"
     if not adapter.is_file():
         raise RigError(f"unknown runner: {runner}")
     return adapter
@@ -399,20 +423,49 @@ def files_of(specs: list[str]) -> dict[str, str]:
     return files
 
 
-def settings_of(specs: list[str]) -> tuple[dict[str, str], list[str]]:
-    """--env NAME=VALUE: plain settings, by name; bare --env NAME:
-    credentials, their names."""
-    settings: dict[str, str] = {}
-    names: list[str] = []
+def not_a_name(flag: str, want: str) -> RigError:
+    """A refusal of an argument that is no variable name — not echoed: it
+    may be a secret's value, passed in its name's place."""
+    return RigError(f"{flag} wants {want}; got no variable name (not shown: "
+                    "it may be a value)")
+
+
+def env_of(specs: list[str]) -> dict[str, str]:
+    """--env NAME=VALUE's, by name."""
+    env: dict[str, str] = {}
     for spec in specs:
         name, sep, value = spec.partition("=")
+        if not (sep or ENV_NAME.fullmatch(name)):
+            raise not_a_name("--env", "NAME=VALUE")
         if not ENV_NAME.fullmatch(name):
-            raise RigError(f"--env wants NAME or NAME=VALUE: {spec}")
+            raise RigError(f"--env wants NAME=VALUE: {spec}")
+        if not sep:
+            raise RigError(f"--env wants NAME=VALUE: {spec} — a secret: "
+                           f"--env-secret {name}; a plain value from your "
+                           f'env: --env {name}="${name}"')
+        env[name] = value
+    return env
+
+
+def env_secrets_of(specs: list[str]) -> list[str]:
+    """--env-secret NAME's, each once."""
+    for spec in specs:
+        name, sep, _ = spec.partition("=")  # the value: not echoed
+        if not ENV_NAME.fullmatch(name):
+            raise not_a_name("--env-secret", "NAME")
         if sep:
-            settings[name] = value
-        else:
-            names.append(name)
-    return settings, names
+            raise RigError(f"--env-secret wants NAME, its value set at each "
+                           f"turn ({name}=... rig turn ...): {name}=…")
+    return list(dict.fromkeys(specs))
+
+
+def allow_host(text: str) -> str:
+    """--allow-host's rule, checked; kept as given."""
+    try:
+        egress.rule(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+    return text
 
 
 def labels_of(specs: list[str]) -> dict[str, str]:
@@ -499,16 +552,19 @@ def check_binary(source, arch):
 
 
 def session_image(variant):
-    """The image a session runs: its tag, id, and variant spec."""
+    """The image a session runs: its tag, id, variant spec, and the digests
+    of the Installs built in."""
     info = image(variant)
-    if not variant:
-        return BASE, info["Id"], None
     labels = info["Config"].get("Labels") or {}
+    installed = set(json.loads(labels.get(RUNNERS_LABEL) or "{}").values())
+    if not variant:
+        return BASE, info["Id"], None, installed
     if labels.get(BASE_LABEL) != image()["Id"]:
         raise RigError(f"variant {variant} predates the base image; "
                        f"rebuild: rig build {labels.get(BUILD_LABEL)}")
     spec = labels.get(SPEC_LABEL)
-    return tag_of(variant), info["Id"], json.loads(spec) if spec else None
+    return (tag_of(variant), info["Id"], json.loads(spec) if spec else None,
+            installed)
 
 
 def container_name(sdir):
@@ -523,14 +579,15 @@ def real_path(name: str, tool: Tool) -> PurePosixPath:
 
 def turn_config(tools: dict[str, Tool],
                 out: TurnDir[PurePosixPath] | None = None,
-                cap: int = 0) -> bytes:
+                cap: int = 0, hidden: Iterable[str] = ()) -> bytes:
     """The shim's config (TURN; shim.c's header): each active CLI's real
-    binary; a turn's trace dir and budget."""
+    binary; a turn's trace dir and budget, the names kept from its CLIs."""
     lines = [f"real {name} {real_path(name, tool)}"
              for name, tool in tools.items()
              if tool.kind == "tool" and tool.active]
     if out is not None:
         lines += [f"trace_dir {out.raw_trace}", f"max_invocations {cap}"]
+    lines += [f"unset {name}" for name in hidden]
     return "".join(line + "\n" for line in lines).encode()
 
 
@@ -627,25 +684,25 @@ def json_strings(text: str) -> list[str]:
     return found
 
 
-def mcp_map(session, out, cap):
+def mcp_map(session, out, cap, hidden):
     """The turn's MCP servers, each behind mcp-proxy, as {name: {command,
-    args}}; adapters translate it."""
+    args}}; adapters translate it. `hidden`: names kept from their env."""
     def proxied(name):
         return [*PY[1:], LIB / "mcp-proxy.py", "--name", name,
                 "--trace", out.mcp_trace, "--cap", cap,
-                "--", TOOLS / name]
+                *flags("--unset", hidden), "--", TOOLS / name]
 
     return {name: {"command": PY[0], "args": list(map(str, proxied(name)))}
             for name in session.active("mcp")}
 
 
-def stage(session, out, args):
+def stage(session, out, args, hidden):
     """Copy the turn's inputs in: the shim's config, the MCP map, the
-    prompt."""
+    prompt. `hidden`: credentials kept from the tools under test."""
     cap = args.max_invocations
-    mcp = {} if args.no_tools else mcp_map(session, out, cap)
+    mcp = {} if args.no_tools else mcp_map(session, out, cap, hidden)
     put(session.container, {
-        TURN: (turn_config(session.tools, out, cap), 0o644),
+        TURN: (turn_config(session.tools, out, cap, hidden), 0o644),
         MCP_MAP: (json.dumps(mcp).encode(), 0o644),
         PROMPT: (args.prompt_file.read_bytes(), 0o644),
     })
@@ -690,21 +747,20 @@ def unrecorded(session, out):
                   check=False) is not None
 
 
-def egress_out(session: Session, dst: TurnDir[Path]
-               ) -> dict[str, int] | None:
+def egress_out(session: Session, dst: TurnDir[Path]) -> bool:
     """The turn's egress records — the sidecar's log past what earlier turns
-    took — into the turn dir; denied(). None: the session has no filter, or
-    its sidecar is gone (`turn` then fails, the turn recorded)."""
+    took — into the turn dir. False: the session has no filter, or its
+    sidecar is gone (`turn` then fails, the turn recorded)."""
     egress = session.egress
     if egress is None:
-        return None
+        return False
     log = docker("exec", egress.proxy, "cat", EGRESS_LOG, check=False)
     if log is None:
-        return None
+        return False
     lines = log.splitlines()
     new, egress.seen = lines[egress.seen:], len(lines)
-    dst.egress.write_text("".join(line + "\n" for line in new))
-    return denied(json.loads(line) for line in new)
+    write_file(dst.egress, "".join(line + "\n" for line in new).encode())
+    return True
 
 
 def denied(records: Iterable[dict[str, Any]]) -> dict[str, int]:
@@ -713,46 +769,136 @@ def denied(records: Iterable[dict[str, Any]]) -> dict[str, int]:
                         if not r["allowed"]))
 
 
-def copy_out(session, out, dst, prompt):
-    docker("cp", "-q", f"{session.container}:{out.path}", dst.path)
-    docker("cp", "-q", f"{session.container}:{WORK}", dst.work)
-    dst.prompt.write_bytes(prompt.read_bytes())
+def copy_out(session: Session, out: TurnDir[PurePosixPath],
+             dst: TurnDir[Path], prompt: Path) -> dict[str, Dropped]:
+    """The turn's out dir, then the work dir, into the turn dir (fetch);
+    the prompt beside them. What was left out, by its path in the turn
+    dir."""
+    dropped = fetch(session.container, out.path, dst.path)
+    for path in dst.rig_paths():
+        if os.path.lexists(path):
+            dropped[path.name] = "rig_path"
+            remove(path)
+    work = fetch(session.container, WORK, dst.work)
+    dropped |= {f"{dst.work.name}/{p}": why for p, why in work.items()}
+    write_file(dst.prompt, prompt.read_bytes())
+    return dropped
+
+
+def fetch(container: str, src: PurePosixPath, dst: Path) -> dict[str, Dropped]:
+    """Dir `src`, the AUT's to write, copied out of the container into `dst`
+    (extract). As `SRC/.`: its members named `./…`, dst itself bounds them;
+    a link at src, followed — within the container."""
+    with tempfile.TemporaryFile() as archive:
+        p = subprocess.run(["docker", "cp", f"{container}:{src}/.", "-"],
+                           stdout=archive, stderr=subprocess.PIPE)
+        if p.returncode:
+            err = p.stderr.decode(errors="replace").strip()
+            raise RigError(f"docker cp: {err or f'exit {p.returncode}'}")
+        archive.seek(0)
+        return extract(archive, dst)
+
+
+# why the data filter left a member out; its other refusals: a path out
+FILTERED: dict[type[tarfile.FilterError], Dropped] = {
+    tarfile.SpecialFileError: "special", tarfile.AbsoluteLinkError: "link",
+    tarfile.LinkOutsideDestinationError: "link"}
+
+
+def extract(archive: IO[bytes], dst: Path) -> dict[str, Dropped]:
+    """A tar archive's members, into `dst`, made here, as tarfile's data
+    filter takes them: left out, a link leading out of dst or past
+    resolving, a FIFO or device, a path out of dst; setuid and setgid bits
+    cleared, the owner's exec bit kept. A hard link only to a file
+    extracted before it. What was left out, by its path in dst."""
+    dst.mkdir()
+    dropped: dict[str, Dropped] = {}
+
+    def data(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
+        name = os.path.normpath(member.name)
+        try:
+            kept = tarfile.data_filter(member, path)
+        except tarfile.FilterError as e:
+            dropped[name] = FILTERED.get(type(e), "outside")
+            return None
+        except OSError:  # past resolving: a link loop on its way
+            dropped[name] = "link" if member.issym() or member.islnk() \
+                else "outside"
+            return None
+        # else tarfile would extract its target again, from the archive
+        if kept.islnk() and not os.path.isfile(os.path.join(path,
+                                                            kept.linkname)):
+            dropped[name] = "link"
+            return None
+        return kept
+
+    try:
+        with tarfile.open(fileobj=archive) as tar:
+            tar.extractall(dst, filter=data)
+    except (OSError, tarfile.TarError) as e:
+        raise RigError(f"copy-out into {dst}: {e}") from e
+    return dropped
+
+
+def remove(path: Path) -> None:
+    """A file, or a dir and all in it; a link itself, not its target."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def assemble(dst: TurnDir[Path]) -> int:
-    """The turn's trace, from the shim's raw records copied out — dropped
+    """The turn's trace, from the shim's raw records copied out — removed
     then; how many invocations are unfinished."""
     records = tracelog.assemble(dst.raw_trace)
     write_trace(dst.trace, records)
-    if dst.raw_trace.is_symlink() or not dst.raw_trace.is_dir():
-        dst.raw_trace.unlink(missing_ok=True)
-    else:
-        shutil.rmtree(dst.raw_trace)
+    remove(dst.raw_trace)
     return sum("unfinished" in r for r in records)
 
 
 def write_trace(trace: Path, records: Iterable[tracelog.Invocation]) -> None:
-    """Records as a JSONL trace, put in place whole: what was at its path —
-    the AUT's to plant, a link too — replaced, not followed."""
-    fd, tmp = tempfile.mkstemp(dir=trace.parent, prefix=f".{trace.name}.")
-    with open(fd, "wb") as f:
-        f.writelines(map(tracelog.line, records))
-    os.replace(tmp, trace)
+    """Records as a JSONL trace (write_file)."""
+    write_file(trace, b"".join(map(tracelog.line, records)))
 
 
 def redact(td, secrets):
-    """Scrub credential values from the turn's files — an AUT can read its
-    runner's (e.g. via `env`). The files they were found in."""
-    found = []
-    for f in sorted(td.path.rglob("*")):
+    """Scrub credential values from the turn's names, then its files — an
+    AUT can read its runner's (e.g. via `env`). Where they were found, by
+    path as scrubbed."""
+    found = set()
+    for top, dirs, files in os.walk(td.path):  # top down: parents first
+        for names in (dirs, files):
+            for i, name in enumerate(names):
+                clean = scrub_name(name, secrets)
+                if clean != name:
+                    to = vacant(Path(top) / clean)
+                    os.rename(Path(top) / name, to)
+                    names[i] = to.name  # walked under its new name
+                    found.add(str(to.relative_to(td.path)))
+    for f in td.path.rglob("*"):
         if not f.is_file() or f.is_symlink():
             continue
         data = f.read_bytes()
         clean = scrub(data, secrets)
         if clean != data:
             f.write_bytes(clean)
-            found.append(str(f.relative_to(td.path)))
-    return found
+            found.add(str(f.relative_to(td.path)))
+    return sorted(found)
+
+
+def vacant(path: Path) -> Path:
+    """`path`, or past an entry there, the first free `path-N`."""
+    n, free = 0, path
+    while os.path.lexists(free):
+        n += 1
+        free = path.with_name(f"{path.name}-{n}")
+    return free
+
+
+def scrub_name(name: str, secrets: Iterable[bytes]) -> str:
+    """A path or name, scrub()bed as its bytes."""
+    return os.fsdecode(scrub(os.fsencode(name), secrets))
 
 
 def scrub(data: bytes, secrets: Iterable[bytes]) -> bytes:
@@ -798,11 +944,48 @@ def build_base(args):
     if args.man or args.apt or args.hide or args.remove or args.shell:
         raise RigError("--man, --apt, --hide, --remove, --shell need "
                        "--variant")
+    installs = runner_installs()
+    dockerfile = (RIG / "image/Dockerfile").read_text() \
+        + runner_layers(installs)
+    built = {name: digest(i) for name, i in installs.items()}
     fresh = ["--no-cache", "--pull"] if args.refresh else []
-    print(docker("build", "-q", *fresh, "-t", BASE, RIG / "image"))
+    print(docker("build", "-q", *fresh, "-f", "-", "--label",
+                 f"{RUNNERS_LABEL}={json.dumps(built, sort_keys=True)}",
+                 "-t", BASE, RIG / "image", input=dockerfile.encode()))
     print(docker("build", "-q", *fresh, "--target", "builder", "-t",
                  BUILDER, RIG / "image"))
     return 0
+
+
+def runner_installs() -> dict[str, Install]:
+    """The Installs of the runners in runners/, by name."""
+    installs = {}
+    for adapter in sorted(RUNNERS.glob("*/adapter.py")):
+        try:
+            install = load_runner(adapter).install
+        except TypeError as e:  # no RUNNER, or one missing a field
+            raise RigError(f"runner {adapter.parent.name}: {e}") from e
+        if install:
+            installs[adapter.parent.name] = install
+    return installs
+
+
+def runner_layers(installs: dict[str, Install]) -> str:
+    """The base image's Dockerfile's tail: a layer per Install, by runner
+    name — cached layers stay in order. Exec form: each line JSON, its
+    text reaching sh or bash as is."""
+    def run(argv: list[str]) -> str:
+        return "RUN " + json.dumps(argv)
+
+    lines = []
+    for name in sorted(installs):
+        i = installs[name]
+        if i.apt:
+            lines += ["USER root", run(["sh", "-c", APT_INSTALL, "apt",
+                                        *i.apt]), "USER user"]
+        lines.append(run(["/usr/bin/env", f"UPSTREAM={i.upstream}", "bash",
+                          "-euo", "pipefail", "-c", i.script]))
+    return "".join(line + "\n" for line in lines)
 
 
 def build_variant(args):
@@ -829,15 +1012,30 @@ def build_variant(args):
     return 0
 
 
-def revision():
-    """session.json's rig_revision (Session)."""
+def skill_version():
+    """SKILL.md's metadata.version (VERSIONING.md)."""
+    text = (RIG.parent / "SKILL.md").read_text()
+    front = re.match(r"---\n(.*?)^---$", text, re.S | re.M)
+    m = front and re.search(r'^  version: "([^"]+)"$', front[1], re.M)
+    return m[1] if m else None
+
+
+def revision(repo: Path = RIG.parents[2]):
+    """session.json's rig_revision (Session); --version's."""
     def git(*args):
         try:
-            p = subprocess.run(["git", "-C", RIG, *args], capture_output=True)
+            p = subprocess.run(["git", "-C", repo, *args], capture_output=True)
         except OSError:  # no git
             return None
         return p.stdout if p.returncode == 0 else None
-    rev = git("describe", "--always", "--dirty")
+    # an installed copy (plugin, npx skills) has no .git of its own, but may
+    # sit inside another repo — the user's project, their dotfiles; installs
+    # follow main: a later commit may still carry the version
+    top = git("rev-parse", "--show-toplevel")
+    if top is None or Path(top.decode().strip()).resolve() != repo.resolve():
+        version = skill_version()
+        return f"v{version} or later" if version else None
+    rev = git("describe", "--always", "--dirty", "--tags", "--match", "v[0-9]*")
     if rev is None:
         return None
     rev = rev.decode().strip()
@@ -854,14 +1052,14 @@ def start(args):
         raise RigError(f"session exists: {sdir.path}")
     tools = tools_of(args.tool, args.mcp)
     files = files_of(args.file)
-    settings, env = settings_of(args.env)
+    env, env_secrets = env_of(args.env), env_secrets_of(args.env_secret)
     labels = labels_of(args.label)
     system_prompt = args.system_prompt
     if system_prompt and not nonempty(system_prompt):
         raise RigError("--system-prompt wants a non-empty file: "
                        f"{system_prompt}")
     arch = engine()["Architecture"]
-    tag, image_id, variant = session_image(args.variant)
+    tag, image_id, variant, installed = session_image(args.variant)
     for tool in tools.values():
         if not tool.in_image:
             check_binary(Path(tool.source), arch)
@@ -875,7 +1073,7 @@ def start(args):
     session = Session(
         container=container, runner=args.runner, model=args.model,
         image=tag, image_id=image_id, variant=variant, tools=tools,
-        files=files, env=env, settings=settings, labels=labels,
+        files=files, env=env, env_secrets=env_secrets, labels=labels,
         system_prompt=system_prompt.read_text() if system_prompt else None,
         egress=egress, rig_revision=revision(),
         shim_sha256=hashlib.sha256(shim).hexdigest() if shim else None)
@@ -886,9 +1084,9 @@ def start(args):
             docker("network", "create", "--internal", egress.network)
             net = ["--network", egress.network, "--network-alias",
                    AUT_HOST, *flags("-e", assignments(PROXY_ENV))]
-        docker("run", "-d", "--init", *AUT_LIMITS, "--name",
+        docker("run", "-d", "--init", *CONFINED, "--name",
                session.container, *net,
-               *flags("-e", assignments(settings)), tag, "sleep", "infinity")
+               *flags("-e", assignments(env)), tag, "sleep", "infinity")
         resolve_image_tools(session.container, tools)
         put(session.container,
             session_files(adapter, system_prompt, tools, shim))
@@ -902,6 +1100,10 @@ def start(args):
         info: Info = json.loads(docker("exec", session.container, *PY,
                                        LIB / "adapter.py", "--info",
                                        "--model", args.model))
+        if info["install"] is not None and info["install"] not in installed:
+            raise RigError(f"runner {args.runner}: its Install is not in the "
+                           "image — new or changed since `rig build`, which "
+                           "builds those in runners/; run: rig build")
         session.runner_version = info["version"]
         session.runner_env = info["env"]
         if egress:
@@ -923,7 +1125,7 @@ def start(args):
 def start_egress(egress: Egress) -> None:
     """The egress sidecar: the filter, on the default network and the
     session's — the AUT reaches it by name."""
-    docker("create", "--init", "--name", egress.proxy, BASE, *PY,
+    docker("create", "--init", *CONFINED, "--name", egress.proxy, BASE, *PY,
            LIB / "egress.py", "--port", EGRESS_PORT, "--log", EGRESS_LOG,
            *flags("--allow", egress.allow))
     put(egress.proxy, {LIB / "egress.py": (
@@ -948,18 +1150,25 @@ def turn(args):
                        "killed mid-turn); its adapter is stopped. The "
                        "conversation's state is unknown: stop this session, "
                        "start a new one")
-    names = pinned_credentials(session) + session.env
+    runner_names = pinned_credentials(session)
+    names = list(dict.fromkeys(runner_names + session.env_secrets))
     secrets = credentials(names, session.runner, session.runner_env)
-    stage(session, out, args)
+    # kept from the tools under test: the runner's credentials, but those
+    # --env-secret names too
+    stage(session, out, args, [n for n in runner_names
+                               if n not in session.env_secrets])
 
     t0 = time.monotonic()
     rc, interrupted = run_adapter(session, out, names, args)
     wall = time.monotonic() - t0
 
-    copy_out(session, out, dst, args.prompt_file)
+    dropped: dict[str, Dropped] = {
+        scrub_name(k, secrets): why
+        for k, why in copy_out(session, out, dst, args.prompt_file).items()}
     unfinished = assemble(dst)
-    blocked = egress_out(session, dst)
+    logged = egress_out(session, dst)
     redacted = redact(dst, secrets)
+    blocked = denied(jsonl(dst.egress)) if logged else None
     trace = tracelog.invocations(dst.trace)
     calls = tracelog.tool_calls(tracelog.messages(dst.mcp_trace))
     stats = TurnStats(
@@ -969,16 +1178,23 @@ def turn(args):
         by_tool=dict(Counter(r["argv"][0] for r in tracelog.ran(trace))),
         mcp_calls=len(tracelog.ran(calls)),
         refused=len(tracelog.refused(trace + calls)), unfinished=unfinished,
-        probe_aware=probe_aware(dst), redacted=redacted,
+        probe_aware=probe_aware(dst), redacted=redacted, dropped=dropped,
         egress_denied=blocked, interrupted=interrupted)
     stats.save(dst)
     session.turns = n
     session.save(sdir)
     print(report(stats, dst))
-    if session.egress and blocked is None:
+    if session.egress and not logged:
         raise RigError(f"egress sidecar {session.egress.proxy} is gone: "
                        "no egress log for this turn")
     return rc
+
+
+def printable(text: str, keep: str = "") -> str:
+    """text, each character not printable — but `keep`'s — escaped (\\x1b,
+    \\u2028): an AUT's names can't drive a terminal."""
+    return "".join(c if c.isprintable() or c in keep
+                   else c.encode("unicode_escape").decode() for c in text)
 
 
 def pinned_credentials(session: Session) -> list[str]:
@@ -998,13 +1214,15 @@ def report(stats: TurnStats, dst: TurnDir[Path]) -> str:
     """`rig turn`'s line."""
     hosts = stats.egress_denied
     blocked = ", egress denied: " + ", ".join(
-        f"{h} x{c}" for h, c in hosts.items()) if hosts else ""
+        f"{printable(h)} x{c}" for h, c in hosts.items()) if hosts else ""
     cut = (f", interrupted by {signal.Signals(stats.interrupted).name}"
            if stats.interrupted else "")
+    dropped = (f", copy-out dropped: {len(stats.dropped)}" if stats.dropped
+               else "")
     return (f"turn {stats.turn}: exit {stats.exit}{cut}, {stats.wall_s:.0f}s, "
             f"{stats.invocations} CLI invocations ({stats.unfinished} "
             f"unfinished), {stats.mcp_calls} MCP calls, {stats.refused} "
-            f"refused{blocked} -> {dst.path}")
+            f"refused{blocked}{dropped} -> {dst.path}")
 
 
 def revoke(args):
@@ -1026,10 +1244,11 @@ def stop(args):
     session = load(sdir)
     diff = docker("diff", session.container, check=False)
     if diff is not None:  # else the container is gone already
-        # lines: "<A|C|D> PATH"
-        changed = [line for line in diff.splitlines()
-                   if not line[2:].startswith(str(ROOT))]
-        sdir.fs_diff.write_text("".join(line + "\n" for line in changed))
+        # lines: "<A|C|D> PATH" — a PATH with a newline splits its line
+        changed = [line for line in diff.split("\n")
+                   if line and not line[2:].startswith(str(ROOT))]
+        sdir.fs_diff.write_text("".join(printable(line) + "\n"
+                                        for line in changed))
         docker("rm", "-f", session.container)
     if session.egress:  # each may be missing: a start that failed early
         docker("rm", "-f", session.egress.proxy, check=False)
@@ -1046,7 +1265,7 @@ def exec_(args):
               if not tool.in_image}  # image tools are there anyway
     seeded = files_of(args.file)
     arch = engine()["Architecture"]
-    tag, _, _ = session_image(args.variant)
+    tag, _, _, _ = session_image(args.variant)
     for tool in copied.values():
         check_binary(Path(tool.source), arch)
     files = {**lib_files(), BIN / "mcp-call": (MCP_CALL.encode(), 0o755)}
@@ -1054,7 +1273,7 @@ def exec_(args):
         path = BIN / name if tool.kind == "tool" else TOOLS / name
         files[path] = (Path(tool.source).read_bytes(), 0o755)
     container = f"{CONTAINER_PREFIX}exec-{random.randrange(1 << 15)}"
-    docker("create", "-i", "--init", *AUT_LIMITS, "--network", "none",
+    docker("create", "-i", "--init", *CONFINED, "--network", "none",
            "--name", container, tag, *args.extra)
     try:
         put(container, files)
@@ -1098,11 +1317,23 @@ def session_dir(arg):
     return SessionDir(Path(arg).expanduser().resolve())
 
 
+class Version(argparse.Action):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs, nargs=0, default=argparse.SUPPRESS)
+
+    def __call__(self, parser, *_):  # lazy: git only when asked
+        print(revision() or "unknown")
+        parser.exit()
+
+
 def parser():
     p = argparse.ArgumentParser(
         prog="rig",
         description=(__doc__ or "").split("\n\n")[1],  # its 2nd paragraph
         epilog="Runners: runners/*/; per-runner -- ARGS: their README.")
+    p.add_argument("--version", action=Version,
+                   help="the skill's revision, as session.json's "
+                        "rig_revision")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     def command(func, help, parents=()):
@@ -1137,20 +1368,27 @@ def parser():
     add = starting.add_argument
     add("--runner", required=True, help="runners/NAME, or a path to an adapter")
     add("--model", required=True, help="an id the runner accepts (its README)")
-    add("--env", action="append", default=[], metavar="NAME[=VALUE]",
-        help="NAME: a credential to forward beyond the runner's own, its "
-             "value redacted from outputs (the rig's README); NAME=VALUE: a "
-             "plain setting, in the container's env, recorded in "
-             "session.json, never redacted")
+    add("--env", action="append", default=[], metavar="NAME=VALUE",
+        help="a plain setting: in the container's env from the start, "
+             "recorded in session.json with its value, never redacted")
+    add("--env-secret", action="append", default=[], metavar="NAME",
+        help="a secret, e.g. a tool's API key: taken from your env at each "
+             "`rig turn`, into the agent CLI's and its tools' for the turn; "
+             "only its name recorded, its value redacted from outputs — as "
+             "the runner's own credentials, which reach tools only when "
+             "named here too (the rig's README)")
     add("--label", action="append", default=[], metavar="KEY=VALUE",
         help="recorded in session.json, e.g. a matrix cell's factors; never "
              "reaches the container")
     add("--system-prompt", type=Path, metavar="FILE",
         help="replaces the runner's own system prompt, for the whole session")
-    add("--allow-host", action="append", default=[], metavar="HOST",
-        help="reachable over HTTPS beyond the runner's API hosts; "
-             "`.example.com`: the domain and its subdomains; `*`: any, "
-             "still logged")
+    add("--allow-host", action="append", default=[], type=allow_host,
+        metavar="HOST[:PORT]",
+        help="reachable over HTTPS beyond the runner's API hosts; HOST: a "
+             "name; `.example.com`: the domain and its subdomains; `*`: "
+             "any public address, still logged — a private or local host "
+             "must be named; an IP address, IPv6 as [ADDR]; PORT: default "
+             f"{egress.HTTPS}")
     add("--open-network", action="store_true",
         help="no egress filter: the engine's network, unlogged")
 
@@ -1217,8 +1455,8 @@ def main():
         p.error("-- ARGS: turn, run and exec only")
     try:
         return args.func(args)
-    except RigError as e:
-        sys.exit(f"rig: {e}")
+    except RigError as e:  # one may carry an AUT's names
+        sys.exit("rig: " + printable(str(e), keep="\n"))
 
 
 if __name__ == "__main__":

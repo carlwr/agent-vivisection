@@ -1,0 +1,68 @@
+# The repo README's overview image, simple variant: the concepts, not
+# the architecture. overview-dark.d2 is its dark variant. Render: see
+# README.md beside this file.
+#
+# Layout: TALA, every shape pinned by top/left; TALA routes the edges.
+# A child's top/left is relative to its container.
+#
+# Classes and colors: style.d2.
+
+...@style
+
+you: you {class: [node; user]; width: 56; height: 80; top: 10; left: 0}
+
+orchestrator: |md
+  **orchestrator**\
+  your agent + this skill
+| {class: [node; box; orchestrator]; top: 0; left: 230}
+
+study: |md
+  **a study**: N such sessions,\
+  varying e.g. runner, model, tool, task
+| {class: note; top: 100; left: 780}
+
+api: model API {
+  class: [node; remote]
+  width: 150
+  height: 90
+  top: 255
+  left: 0
+}
+
+session: session (container) {
+  class: session
+  top: 180
+  left: 200
+
+  aut: |md
+    **AUT** — agent under test\
+    via a runner, e.g. Claude Code
+  | {class: [node; box; aut]; top: 0; left: 0}
+  tracing: |md
+    **tracing**\
+    shim / proxy
+  | {class: [node; box; tracing]; top: 0; left: 352}
+  tool: |md
+    **your CLI**\
+    or MCP server
+  | {class: [node; box; tool]; top: 0; left: 574}
+  transcript: |md
+    **transcript**\
+    answers, usage
+  | {class: [node; record]; top: 150; left: 51}
+  trace: |md
+    **trace**\
+    every invocation
+  | {class: [node; record]; top: 150; left: 333}
+
+  aut -> tracing: calls {class: flow}
+  tracing -> tool: {class: flow}
+  tracing -> trace: {class: flow}
+  aut -> transcript: {class: flow}
+}
+
+you -> orchestrator: prompt {class: flow}
+orchestrator -> you: report {class: flow}
+orchestrator -> session: tasks {class: flow}
+session -> orchestrator: traces, transcripts {class: flow}
+session.aut <-> api: {class: [flow; net]}

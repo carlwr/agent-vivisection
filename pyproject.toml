@@ -1,11 +1,23 @@
 [project]
 name = "agent-vivisection"
 version = "0"
-# the host's floor; no runtime dependencies
+# the host's floor, less its probe (rig/lib/floor.py); no runtime dependencies
 requires-python = ">=3.11"
 
 [dependency-groups]
-dev = ["hypothesis>=6.170"]  # test/props.py
+# props: also the shim's, installed into the image (test/props/test_shim.py)
+props = ["hypothesis>=6.170"]
+dev = [
+  {include-group = "props"},
+  "pytest>=9.2",
+  "ruff>=0.17.6",
+  "pyright[nodejs]>=1.1.414",  # nodejs: Node as a wheel, not on PATH
+]
+
+[tool.pytest]
+testpaths = ["test/props"]
+strict = true
+markers = ["docker: needs a docker engine and the rig's images (rig build)"]
 
 [tool.ruff]
 line-length = 80  # .editorconfig's
@@ -15,12 +27,12 @@ line-length = 80  # .editorconfig's
 select = ["E", "F", "W", "B", "I", "UP"]
 ignore = [
   "E402",  # imports after sys.path.insert(0, ".../rig/lib")
-  "UP036",  # the scripts' version guard: requires-python isn't enforced
 ]
 
 [tool.ruff.lint.isort]
 known-first-party = [
-  "proc", "rawtrace", "rig", "runner", "session", "tracelog",
+  "common", "egress", "floor", "proc", "rawtrace", "rig", "runner",
+  "session", "tracelog",
 ]
 
 [tool.pyright]
@@ -29,6 +41,7 @@ typeCheckingMode = "standard"
 extraPaths = [  # the scripts' sys.path.insert
   "skills/agent-vivisection/rig/lib",
   "skills/agent-vivisection/rig",
+  "test/props",  # pytest's rootdir-less import: common
 ]
 venvPath = "."
 venv = ".venv"  # uv's: the dev group

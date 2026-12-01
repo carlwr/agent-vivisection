@@ -4,23 +4,38 @@ its README."""
 import argparse
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 import runner
 from runner import Usage, dig, first, last, select, total
+from session import TurnDir, jsonl
 
-# the egress filter's hosts, by the model's `provider/` prefix (README)
-PROVIDER_HOSTS = {"deepseek": "api.deepseek.com",
-                  "anthropic": "api.anthropic.com",
-                  "openai": "api.openai.com",
-                  "google": "generativelanguage.googleapis.com",
-                  "opencode": "opencode.ai"}
+# by the model's `provider/` prefix (README): the egress filter's host, the
+# key the provider's SDK reads
+PROVIDERS = {
+    "deepseek": ("api.deepseek.com", ["DEEPSEEK_API_KEY"]),
+    "anthropic": ("api.anthropic.com", ["ANTHROPIC_API_KEY"]),
+    "openai": ("api.openai.com", ["OPENAI_API_KEY"]),
+    "google": ("generativelanguage.googleapis.com",
+               ["GOOGLE_GENERATIVE_AI_API_KEY"]),
+    "opencode": ("opencode.ai", []),  # free models: no key
+}
 CATALOG = "models.opencode.ai"
 
 
+def provider(model):
+    return PROVIDERS.get(model.partition("/")[0])
+
+
 def hosts(model):
-    provider = model.partition("/")[0]
-    return [CATALOG, *filter(None, [PROVIDER_HOSTS.get(provider)])]
+    p = provider(model)
+    return [CATALOG, *([p[0]] if p else [])]
+
+
+def credentials(model):
+    p = provider(model)
+    return p[1] if p else []
 
 
 def session(turn):
@@ -84,5 +99,26 @@ def collect(events: list[Any], turn: runner.Turn
     )
 
 
+def commands(td: TurnDir[Path]) -> runner.Commands:
+    for e in jsonl(td.transcript):
+        part = e.get("part") or {}
+        if e.get("type") == "tool_use" and part.get("tool") == "bash":
+            state = part.get("state") or {}
+            yield ((state.get("input") or {}).get("command", ""),
+                   (state.get("metadata") or {}).get("exit"))
+
+
+# its installer's dir is fixed: ~/.opencode/bin
+INSTALL = """\
+curl -fsSL "$UPSTREAM" | bash -s -- --no-modify-path
+ln -s ~/.opencode/bin/opencode ~/.local/bin/
+"""
+
+RUNNER = runner.Runner(
+    credentials=credentials, hosts=hosts, version=["opencode", "--version"],
+    install=runner.Install(upstream="https://opencode.ai/install",
+                           script=INSTALL),
+    turn=runner.cli(command, collect), commands=commands)
+
 if __name__ == "__main__":
-    runner.main([], ["opencode", "--version"], command, collect, hosts)
+    runner.main(RUNNER)
