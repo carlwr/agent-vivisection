@@ -3,14 +3,16 @@
 table; every cell carries its n.
 
 Fields are dotted paths into a row: `labels.arm`, `usage.cache_miss`,
-`cli.mycli.calls`. A row missing a field is left out of that column only.
-A list or dict groups by its JSON text — `faults`: `[]`, `["no_final"]`.
+`cli.mycli.calls`. A list or dict groups by its JSON text — `faults`: `[]`,
+`["no_final"]`.
 
 Groups (default):
-  --rate F    share of rows with F truthy: `62% 18/29 [44–77]` — the
-              bracket: Wilson 95% interval
-  --median F, --mean F, --sum F    numbers; `(n 27)` where fewer rows than
-                          the group have F — a sum then leaves some out
+  --rate F    share of rows with F true: `62% 18/29 [44–77]` — the
+              bracket: Wilson 95% interval; F true or false (1 or 0)
+  --median F, --mean F, --sum F    F a number
+
+F null or missing: the row left out, counted — `(3 missing)`; another kind:
+an error.
 
 Pivot (--cols F,...): one column per level combination of the fields, plus
 totals; a cell: its row count — e.g. sessions per cell of a matrix — or the
@@ -18,7 +20,8 @@ one --rate, --median, --mean or --sum asked for.
 
 Pairs (--pair F=A,B --on KEYS --rate R): rows matched on KEYS, F's level A
 against level B — both, A only, B only, neither; p: two-sided exact sign
-test on the discordant pairs. A key matching several rows of one level is an
+test on the discordant pairs; counted apart: missing (R null in either) and
+unmatched (one level only). A key matching several rows of one level is an
 error: KEYS must name a single run per level.
 
 Usage: tabulate.py ROWS [--by F,...] [--rate F]... [--median F]... [--mean F]...
@@ -35,7 +38,7 @@ import sys
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from math import comb, fsum, sqrt
-from typing import Any
+from typing import Any, NoReturn
 
 Z95 = 1.96
 AGGREGATES = {"median": statistics.median, "mean": statistics.mean,
@@ -49,6 +52,25 @@ def get(row: Any, path: str) -> Any:
             return None
         row = row[part]
     return row
+
+
+def fail(message: str) -> NoReturn:
+    sys.exit(f"tabulate: {message}")
+
+
+def as_flag(v: Any, f: str, row: Any) -> bool | None:
+    if v is None or isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)) and v in (0, 1):
+        return v == 1
+    fail(f"--rate {f} wants true or false (1 or 0), not {json.dumps(v)}: "
+         f"{json.dumps(row)[:120]}")
+
+
+def as_number(v: Any, f: str, row: Any) -> float | None:
+    if v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)):
+        return v
+    fail(f"{f} wants a number, not {json.dumps(v)}: {json.dumps(row)[:120]}")
 
 
 def fields(arg: str | None) -> list[str]:
@@ -96,33 +118,39 @@ def sign_p(a: int, b: int) -> float | None:
     return min(1.0, 2 * tail)
 
 
+def missing_text(missing: int) -> str:
+    return f" ({missing} missing)" if missing else ""
+
+
 @dataclass
 class Rate:
-    """A --rate cell: k of n rows with the field truthy."""
+    """A --rate cell: k of n rows with the field true."""
 
     k: int
     n: int
+    missing: int
 
     def text(self) -> str:
         lo, hi = wilson(self.k, self.n)
         if lo is None or hi is None:  # n == 0
-            return NONE
+            return NONE + missing_text(self.missing)
         return (f"{100 * self.k / self.n:.0f}% {self.k}/{self.n} "
-                f"[{100 * lo:.0f}–{100 * hi:.0f}]")
+                f"[{100 * lo:.0f}–{100 * hi:.0f}]"
+                + missing_text(self.missing))
 
 
 @dataclass
 class Stat:
     """A --median, --mean or --sum cell, over the n rows with the field a
-    number; `short`: fewer than the group's rows."""
+    number."""
 
     value: float | None
     n: int
-    short: bool
+    missing: int
 
     def text(self) -> str:
         value = NONE if self.value is None else f"{self.value:.4g}"
-        return value + (f" (n {self.n})" if self.short else "")
+        return value + missing_text(self.missing)
 
 
 def groups(rows, by):
@@ -145,13 +173,15 @@ def metrics(rs: list[Any], aggregates: list[tuple[str, str]]
     rec: dict[str, Rate | Stat] = {}
     for kind, f in aggregates:
         if kind == "rate":
-            flags = [bool(v) for r in rs if (v := get(r, f)) is not None]
-            rec[f"rate:{f}"] = Rate(sum(flags), len(flags))
+            flags = [x for r in rs
+                     if (x := as_flag(get(r, f), f, r)) is not None]
+            rec[f"rate:{f}"] = Rate(sum(flags), len(flags),
+                                    len(rs) - len(flags))
         else:
-            vals = [v for r in rs if isinstance(v := get(r, f), (int, float))
-                    and not isinstance(v, bool)]
+            vals = [x for r in rs
+                    if (x := as_number(get(r, f), f, r)) is not None]
             rec[f"{kind}:{f}"] = Stat(AGGREGATES[kind](vals) if vals else None,
-                                      len(vals), len(vals) < len(rs))
+                                      len(vals), len(rs) - len(vals))
     return rec
 
 
@@ -165,8 +195,7 @@ def group_table(rows, args):
 def pivot_table(rows, args):
     by, cols, aggregates = fields(args.by), fields(args.cols), asked(args)
     if len(aggregates) > 1:
-        sys.exit("tabulate: --cols takes at most one --rate, --median, "
-                 "--mean, --sum")
+        fail("--cols takes at most one --rate, --median, --mean, --sum")
 
     def value(rs):
         if not rs:
@@ -198,7 +227,7 @@ def pair_table(rows, args):
     field, _, levels = args.pair.partition("=")
     a, _, b = levels.partition(",")
     if not (field and a and b and args.on and len(args.rate) == 1):
-        sys.exit("tabulate: --pair F=A,B wants --on KEYS and one --rate")
+        fail("--pair F=A,B wants --on KEYS and one --rate")
     on, by, rate = fields(args.on), fields(args.by), args.rate[0]
     matched = defaultdict(dict)
     for r in rows:
@@ -208,24 +237,31 @@ def pair_table(rows, args):
         key = levels_of(r, on)
         if str(level) in matched[key]:
             ids = dict(zip(on, key, strict=True))
-            sys.exit(f"tabulate: several rows for {ids}, "
-                     f"{field}={level}: add fields to --on")
+            fail(f"several rows for {ids}, {field}={level}: add fields to "
+                 f"--on")
         matched[key][str(level)] = r
-    pairs = [(p[a], p[b]) for p in matched.values() if len(p) == 2
-             and get(p[a], rate) is not None and get(p[b], rate) is not None]
-    g = defaultdict(list)
-    for ra, rb in pairs:
-        g[levels_of(ra, by)].append((bool(get(ra, rate)),
-                                     bool(get(rb, rate))))
+    g = defaultdict(lambda: {"pairs": [], "missing": 0, "unmatched": 0})
+    for p in matched.values():
+        cell = g[levels_of(p[a] if a in p else p[b], by)]
+        if len(p) < 2:
+            cell["unmatched"] += 1
+            continue
+        x, y = (as_flag(get(p[lv], rate), rate, p[lv]) for lv in (a, b))
+        if x is None or y is None:
+            cell["missing"] += 1
+        else:
+            cell["pairs"].append((x, y))
     out = []
     for key in sorted(g, key=order):
-        ps = g[key]
+        ps = g[key]["pairs"]
         a_only = sum(x and not y for x, y in ps)
         b_only = sum(y and not x for x, y in ps)
         both = sum(x and y for x, y in ps)
         out.append(dict(zip(by, key, strict=True), pairs=len(ps), both=both,
                         **{f"{a} only": a_only, f"{b} only": b_only},
                         neither=len(ps) - both - a_only - b_only,
+                        missing=g[key]["missing"],
+                        unmatched=g[key]["unmatched"],
                         p=sign_p(a_only, b_only)))
     return by, out
 

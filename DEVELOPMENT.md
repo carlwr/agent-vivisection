@@ -63,6 +63,7 @@ After the push, monitor that the CI that was triggered passes — on the tag, it
   - Don't Repeat Yourself (DRY) / Single Source of Truth (SSoT)
 - avoid code comments (incl. docstrings), prefer instead to refactor so the code explains itself
 - refactoring out logic to pure, easily testable functions is (sometimes) a win
+- data: never dropped or coerced silently — count what's left out; an unexpected kind is an error
 
 ## C code
 

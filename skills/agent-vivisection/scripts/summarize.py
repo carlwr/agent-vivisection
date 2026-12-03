@@ -177,9 +177,11 @@ def result_chars(records: list[tracelog.Message],
 
 def priced(prices: dict[str, dict[str, float]], models: Iterable[Any],
            usage: dict[str, Any]) -> float | None:
-    """USD at the first listed model's prices; None if none is listed."""
+    """USD at the first listed model's prices; None if none is listed, or
+    input or output is not reported."""
     rate = next((prices[m] for m in models if m in prices), None)
-    if rate is None:
+    if rate is None or any(usage.get(f"{k}_tokens") is None
+                           for k in ("input", "output")):
         return None
     tokens = [usage.get(f"{k}_tokens") or 0 for k in PRICED]
     return sum(n * rate[k] for n, k in zip(tokens, PRICED, strict=True)) / 1e6
@@ -212,20 +214,23 @@ def summary(sdir, session, td, prices):
 def merged(values: list[Any]) -> Any:
     """Turns' values as one, missing ones (None) left out: numbers added,
     lists joined, dicts merged key by key, booleans or'ed; else the value
-    they share — None if they differ."""
+    they share — None if they differ, in value or kind."""
     present = [v for v in values if v is not None]
     if not present:
         return None
     if all(isinstance(v, dict) for v in present):
         keys = dict.fromkeys(k for v in present for k in v)
         return {k: merged([v.get(k) for v in present]) for k in keys}
-    if any(isinstance(v, bool) for v in present):
+    if all(isinstance(v, bool) for v in present):
         return any(present)
-    if all(isinstance(v, (int, float)) for v in present):
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool)
+           for v in present):
         return sum(present)
     if all(isinstance(v, list) for v in present):
         return [x for v in present for x in v]
-    return present[0] if all(v == present[0] for v in present) else None
+    first = present[0]
+    return first if all(type(v) is type(first) and v == first
+                        for v in present) else None
 
 
 def per_session(turns: list[dict[str, Any]]) -> dict[str, Any]:

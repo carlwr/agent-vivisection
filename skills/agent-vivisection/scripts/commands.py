@@ -10,7 +10,7 @@ matching it (Python re, searched).
 
 Runners: those in rig/runners whose RUNNER reads their transcripts
 (`Runner.commands`), as the rig copies them out; a turn whose format is not
-recognized yields nothing, nor a runner given by path.
+recognized yields nothing; a runner given by path, a warning.
 
 Usage: commands.py [--grep REGEX] SESSION_DIR... > out.jsonl
 """
@@ -45,10 +45,12 @@ def main(argv):
         sys.exit(__doc__)
     for sdir in map(SessionDir, map(Path, argv)):
         if not sdir.exists():
-            continue
+            sys.exit(f"commands: not a rig session: {sdir.path}")
         name = read_json(sdir.record).get("runner")
         read = reader(name) if isinstance(name, str) else None
         if not read:
+            print(f"warning: {sdir.path}: runner {name}: transcripts not "
+                  f"read", file=sys.stderr)
             continue
         for td in sdir.turns():
             for command, code in read(td):
