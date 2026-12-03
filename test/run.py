@@ -266,10 +266,13 @@ def image_tools(tmp, base, turn):
         return
     session = Session.load(s)
     real = session.tools["base64"].image_path
-    check(real and real.startswith("/usr/") and session.tools["base64"].kind
-          == "tool" and session.tools["base64"].sha256 is None
+    digest = rig("exec", "--", "sha256sum", real or "-").stdout.split()[:1]
+    tool = session.tools["base64"]
+    check(real and real.startswith("/usr/") and tool.kind == "tool"
+          and [tool.sha256] == digest
+          and (tool.package or "").startswith("coreutils ")
           and session.env == {"RIG_TEST_PLAIN": "plain-0451"},
-          "session.json: image tool's path, no digest; --env's")
+          "session.json: image tool's path, digest, package; --env's")
     t = turn(s, r"""
         print(sh("printf hi | base64"))
         print(sh("command -v base64"))

@@ -48,8 +48,8 @@ def test_redaction(data: bytes, secrets: list[bytes]):
 
 sessions = st.builds(
     Session, variant=st.none() | st.dictionaries(plain, plain_json),
-    tools=st.dictionaries(plain, st.builds(Tool, sha256=..., active=...),
-                          max_size=3),
+    tools=st.dictionaries(plain, st.builds(Tool, sha256=..., package=...,
+                                           active=...), max_size=3),
     egress=st.none() | st.builds(Egress, allow=..., seen=...),
     files=..., env=..., env_secrets=..., labels=..., turns=...,
     runner_version=..., rig_revision=..., shim_sha256=..., runner_env=...,

@@ -487,20 +487,38 @@ def on_path(container: str, name: str) -> str | None:
     return found or None
 
 
+def digest_in(container: str, path: str) -> str:
+    return docker("exec", container, *PY, "-c",
+                  "import hashlib, sys; print(hashlib.file_digest("
+                  "open(sys.argv[1], 'rb'), 'sha256').hexdigest())", path)
+
+
+def package_in(container: str, path: str) -> str | None:
+    found = docker("exec", container, "sh", "-c",
+                   'p=$(dpkg-query -S "$(readlink -f "$1")" 2>/dev/null'
+                   " | sed -n '1s/:.*//p') && [ -n \"$p\" ]"
+                   " && dpkg-query -W -f '${Package} ${Version}' \"$p\"",
+                   "sh", path, check=False)
+    return found or None
+
+
 def resolve_image_tools(container: str, tools: dict[str, Tool]) -> None:
-    """Each image tool's path, where the AUT's PATH finds it. One found where
-    the shim goes is moved aside: the shim takes its place."""
+    """Each image tool's path, where the AUT's PATH finds it, its digest and
+    package. One found where the shim goes is moved aside: the shim takes its
+    place."""
     for name, tool in tools.items():
         if not tool.in_image:
             continue
         found = on_path(container, name)
         if not found:
             raise RigError(f"--tool {name}: no such command in the image")
+        tool.package = package_in(container, found)
         if PurePosixPath(found).parent == BIN:
             moved = TOOLS / name
             docker("exec", "-u", "root", container, "mv", found, moved)
             found = str(moved)
         tool.found_at(found)
+        tool.sha256 = digest_in(container, found)
 
 
 def runs(container: str, name: str) -> set[str]:

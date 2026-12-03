@@ -158,9 +158,9 @@ class Tool:
     # the host path it was copied from; or IMAGE + its path in the container:
     # the image's own command, traced in place
     source: str
-    # the copied file's sha256, at start: which build ran; None for an image
-    # tool (the image id pins it), or a session that predates the field
+    # at start: which build ran; None for a session predating the field
     sha256: str | None = None
+    package: str | None = None  # an image tool's: "NAME VERSION"
     active: bool = True  # False once revoked
 
     @classmethod

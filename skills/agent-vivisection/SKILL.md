@@ -318,7 +318,7 @@ Provenance, in every report — the skill's revision, and the tools':
 
 - rig sessions: `rig_revision` (`session.json`, summaries); several across the study → which sessions ran which
 - otherwise: `rig/rig.py --version`
-- each copied-in tool: source revision, binary sha256, how the two were tied (Study shape); several digests → which sessions ran which
+- each tool: source revision, binary sha256, how the two were tied (Study shape); several digests → which sessions ran which
 
 Tables, in every report (recipes: Trace and analysis):
 
