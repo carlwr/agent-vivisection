@@ -121,13 +121,13 @@ Runner overhead, re-sent by every model call — the floor of a run's input:
 
 ## Variants
 
-What the AUT finds besides its tools — a thin layer on the base image, which carries only the agent CLIs and the rig's runtime; options: `rig build --help`:
+What the AUT finds besides its tools — a thin layer on the base image, which carries the agent CLIs, the rig's runtime and a few common CLIs (`image/Dockerfile`); options: `rig build --help`:
 
 ```sh
 rig build --variant man --man
 rig build --variant zsh --apt zsh --shell /usr/bin/zsh
 rig build --variant nopy --hide 'python3*'
-rig build --variant nojq --man --apt jq --remove jq
+rig build --variant nojq --man --remove jq
 rig start "$s" --variant zsh ...
 ```
 

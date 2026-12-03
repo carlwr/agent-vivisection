@@ -14,9 +14,11 @@ RUN apt-get update \
 FROM $DEBIAN
 
 # python3: the rig's MCP proxy, egress filter, adapters; procps: for agent
-# CLIs. Nothing else for the AUT: what it finds is a variant's choice.
+# CLIs; then small CLIs AUTs reach for, which Debian's base lacks — others,
+# or fewer: a variant
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl procps python3 \
+      bc bzip2 file jq less patch tree unzip xxd xz-utils zip zstd \
  && rm -rf /var/lib/apt/lists/*
 
 # Rig internals sit off the AUT's PATH, and run on /opt/rig/bin's python3: a
