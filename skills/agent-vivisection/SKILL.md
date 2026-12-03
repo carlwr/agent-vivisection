@@ -304,7 +304,7 @@ A harness's command timeout shorter than `rig turn --timeout` cuts turns short �
 
 ## Report
 
-Orchestrator shapes; a file in the study dir — inline instead where the harness refuses the write. Surfaces what the purpose asks — e.g.:
+Orchestrator shapes; at least a Markdown file in the study dir — inline instead where the harness refuses the write. Surfaces what the purpose asks — e.g.:
 
 - a tool's UX:
   - clusters of similar mistakes across AUTs
