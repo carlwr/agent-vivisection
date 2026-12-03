@@ -1449,8 +1449,9 @@ def parser():
     command(stop, "record fs-diff.txt; remove the container", [session])
     command(exec_, "a command in a throwaway container with the image and "
                    "tools a session would get, untraced (MCP servers via "
-                   "mcp-call); no agent, no network; stdin and exit status "
-                   "passed through — e.g. to replay an AUT's answer; -- CMD",
+                   "mcp-call); no agent, no network; stdio, as bytes, and "
+                   "exit status passed through — e.g. to replay an AUT's "
+                   "answer, or make a fixture; -- CMD",
             [tooling])
     command(gc, "remove all session and exec containers, and session "
                 "networks — e.g. left by crashed callers")
