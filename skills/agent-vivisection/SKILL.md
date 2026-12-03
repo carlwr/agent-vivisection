@@ -416,16 +416,18 @@ No listing alone says what a key can call:
 Pick from the catalog or the provider's listing; the reachability probe confirms (Sanity-check probes). Prices: the catalog's — third-party; spot-check one per provider against its pricing page.
 
 ```sh
+curl -sS https://models.dev/api.json > models.json
+
 # a provider's tool-calling models, newest first: release date, id, USD per 1M input, output
-curl -sS https://models.dev/api.json | jq -r --arg p "$provider" '.[$p].models[]
-  | select(.tool_call) | [.release_date, .id, .cost.input, .cost.output] | @tsv' | sort -r | head -20
+jq -r --arg p "$provider" '.[$p].models[]
+  | select(.tool_call) | [.release_date, .id, .cost.input, .cost.output] | @tsv' < models.json | sort -r | head -20
 
 # prices.json for summarize --prices: args KEY=PROVIDER/ID, KEY as summarize looks models up (its docstring);
 # a missing cache price: billed as input; one rate per model — context tiers (cost.tiers), time-of-day rates not applied;
-# an unknown id: null, refused by summarize
-curl -sS https://models.dev/api.json | jq --args '. as $cat | [$ARGS.positional[]
+# an unknown id: null, refused by summarize; the catalog on stdin: --args takes a file name as an arg
+jq --args '. as $cat | [$ARGS.positional[]
   | capture("^(?<key>[^=]+)=(?<p>[^/]+)/(?<id>.+)$")
   | {key, value: ($cat[.p].models[.id].cost | if . then {input, output,
       cache_read: (.cache_read // .input), cache_write: (.cache_write // .input)} else null end)}]
-  | from_entries' "$model=$provider/$id" ... > prices.json
+  | from_entries' "$model=$provider/$id" ... < models.json > prices.json
 ```
