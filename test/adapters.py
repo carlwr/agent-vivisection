@@ -4,8 +4,8 @@ adapters' `collect` against recorded turns, and the deepseek-api adapter's
 agent loop against a scripted API.
 
 Also: each runner dir's RUNNER; each adapter's auth choice, and --info's
-credential names and API hosts; scripts/commands.py reading each runner's
-transcripts.
+credential names and API hosts; opencode's --variant check; scripts/commands.py
+reading each runner's transcripts.
 
 Fixtures: fixtures/<runner>/turn-N/, recorded turns as the rig copied them
 out — the transcript, and final.txt and usage.json as the adapter made them.
@@ -351,6 +351,33 @@ def auth(tmp):
           "--info: the Install's digest; none for a runner without")
 
 
+def opencode_variant(tmp):
+    oc = adapter("opencode")
+    listing = "".join(f"deepseek/{m}\n{json.dumps(meta, indent=2)}\n"
+                      for m, meta in [("a", {"variants": {"low": {},
+                                                          "max": {}}}),
+                                      ("b", {})])
+    check(oc.variants(listing, "deepseek/a") == ["low", "max"]
+          and oc.variants(listing, "deepseek/b") == []
+          and oc.variants(listing, "deepseek/c") is None,
+          "opencode: a model's variants, from its listing")
+    listed = mock.Mock(return_value=mock.Mock(stdout=listing))
+    cmds = {}
+    with mock.patch.object(oc.subprocess, "run", listed), \
+            mock.patch.dict(os.environ):
+        for level in ("max", "high"):
+            turn = replace(plain_turn(tmp / level, "deepseek/a"),
+                           extra=["--variant", level])
+            try:
+                cmds[level] = oc.command(turn)
+            except SystemExit:
+                cmds[level] = None
+    cmd = cmds["max"] or []
+    check(cmds["high"] is None and "--variant" in cmd
+          and cmd[cmd.index("--variant") + 1] == "max",
+          "opencode: --variant passed on; one not the model's refused")
+
+
 def digests():
     """digest(): equal Installs alike; any field changed, another."""
     i = runner.Install(upstream="u", script="s", apt=("a",))
@@ -370,6 +397,7 @@ if __name__ == "__main__":
         dispatch(Path(d) / "dispatch")
         deepseek_api(Path(d) / "deepseek-api")
         auth(Path(d) / "auth")
+        opencode_variant(Path(d) / "opencode-variant")
         digests()
     print(f"{len(fails)} failed" if fails else "all passed")
     sys.exit(1 if fails else 0)

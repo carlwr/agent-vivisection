@@ -29,7 +29,7 @@ docker run --rm -e DEEPSEEK_API_KEY aut-rig opencode models deepseek
 
 ## Pass-through (`-- ...`)
 
-Flags besides the adapter's `--tools` reach `opencode run`, e.g. `--variant LEVEL`: the provider's reasoning effort.
+Flags besides the adapter's `--tools` reach `opencode run`, e.g. `--variant LEVEL`: the provider's reasoning effort — one of the model's `variants` (`opencode models PROVIDER --verbose`), else the adapter refuses.
 
 ## System prompt
 

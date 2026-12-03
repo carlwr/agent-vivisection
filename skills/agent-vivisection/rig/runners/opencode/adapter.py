@@ -4,6 +4,7 @@ its README."""
 import argparse
 import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -56,10 +57,38 @@ def agent(turn, tools):
     return build
 
 
+def variants(listing: str, model: str) -> list[str] | None:
+    """In `opencode models --verbose`'s listing: each model's id, then its
+    JSON; None: not listed."""
+    at = ("\n" + listing).find(f"\n{model}\n")
+    if at < 0:
+        return None
+    meta, _ = json.JSONDecoder().raw_decode(
+        listing[at + len(model):].lstrip())
+    return list(meta.get("variants") or {})
+
+
+def check_variant(model: str, level: str) -> None:
+    """opencode runs an unknown level, unwarned."""
+    listing = subprocess.run(
+        ["opencode", "models", model.partition("/")[0], "--verbose"],
+        capture_output=True, text=True, timeout=120).stdout
+    known = variants(listing, model)
+    if known is None:
+        runner.die(f"--variant: {model} not in `opencode models`")
+    if level not in known:
+        runner.die(f"--variant {level}: not one of {model}'s: "
+                   f"{', '.join(known) or 'none'}")
+
+
 def command(turn: runner.Turn) -> list[str]:
     p = argparse.ArgumentParser(prog="opencode adapter", allow_abbrev=False)
     p.add_argument("--tools")
+    p.add_argument("--variant")
     own, extra = p.parse_known_args(turn.extra)
+    if own.variant is not None:
+        check_variant(turn.model, own.variant)
+        extra = ["--variant", own.variant, *extra]
     # MCP servers, system prompt, tools: a config file outside the AUT's
     # work dir (README).
     mcp = {name: {"type": "local", "command": s.argv, "enabled": True}
