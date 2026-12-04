@@ -129,9 +129,11 @@ def dispatch(tmp):
         printed[name] = [json.loads(line)
                          for line in buf.getvalue().splitlines()]
     check(printed["claude"] and all(r["runner"] == "claude"
+                                    and r["session"] == str(tmp / "0")
                                     for r in printed["claude"])
           and printed[str(T / "adapter.py")] == [],
-          "commands.py: by the session's runner; none for one by path")
+          "commands.py: by the session's runner, labelled by its dir; none "
+          "for one by path")
 
 
 def reply(content="", calls=(), reasoning=None, hit=0, miss=0, out=0):

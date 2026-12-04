@@ -56,7 +56,7 @@ def main(argv):
             for command, code in read(td):
                 if pattern and not pattern.search(command):
                     continue
-                print(json.dumps({"session": sdir.path.name, "turn": td.n,
+                print(json.dumps({"session": str(sdir.path), "turn": td.n,
                                   "runner": name, "command": command,
                                   "exit": code}))
 
