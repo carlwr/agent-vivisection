@@ -1,7 +1,7 @@
 """rig.py and session.py: credential redaction, session.json's round trip,
-transcripts read leniently, archives the AUT shaped for the copy-out,
-printable output, the base image's runner layers, the revision, SKILL.md's
-version."""
+transcripts read leniently, archives the AUT shaped for the copy-out, work
+dir copies compared, printable output, the base image's runner layers, the
+revision, SKILL.md's version."""
 import io
 import json
 import os
@@ -52,8 +52,8 @@ sessions = st.builds(
                                            active=...), max_size=3),
     egress=st.none() | st.builds(Egress, allow=..., seen=...),
     files=..., env=..., env_secrets=..., labels=..., turns=...,
-    runner_version=..., rig_revision=..., shim_sha256=..., runner_env=...,
-    credentials=..., stopped=...)
+    runner_version=..., rig_revision=..., shim_sha256=..., seed_sha256=...,
+    seed_dropped=..., runner_env=..., credentials=..., stopped=...)
 
 
 @settings(max_examples=200)
@@ -149,6 +149,67 @@ def test_copy_out_extract(tree: dict[str, tuple[str, Any]]):
                     or kind == "symlink" and arg.startswith("/"):
                 assert path in dropped, path
         assert set(dropped) <= {path for path, _, _ in done}
+
+
+# a work dir's copy, as the copy-out leaves one: dirs, files of the modes it
+# keeps, links; an entry in a dir only
+copied = st.one_of(
+    st.tuples(st.just("file"), st.sampled_from([0o600, 0o644, 0o755]),
+              st.sampled_from([b"", b"x", b"y"])),
+    st.just(("dir",)),
+    st.tuples(st.just("link"), st.sampled_from(["a", "d", "/abs"])))
+copies = st.dictionaries(st.sampled_from(TREE), copied).map(
+    lambda tree: {p: e for p, e in tree.items()
+                  if (parent := str(PurePosixPath(p).parent)) == "."
+                  or tree.get(parent) == ("dir",)})
+
+
+def made(tree: dict[str, tuple[Any, ...]], root: Path, dir_mode: int,
+         t: float) -> Path:
+    root.mkdir()
+    for path in (p for p in TREE if p in tree):
+        kind, *arg = tree[path]
+        if kind == "dir":
+            (root / path).mkdir()
+        elif kind == "link":
+            (root / path).symlink_to(arg[0])
+        else:
+            (root / path).write_bytes(arg[1])
+            (root / path).chmod(arg[0])
+    for path in reversed([root / p for p in TREE if p in tree]):
+        if tree[path.relative_to(root).as_posix()] == ("dir",):
+            path.chmod(dir_mode)
+        os.utime(path, (t, t), follow_symlinks=False)
+    return root
+
+
+@settings(max_examples=300, deadline=None)
+@given(copies, copies)
+def test_work_changes(a: dict[str, Any], b: dict[str, Any]):
+    """Two copies compared: paths added, removed, changed — a kind, a
+    file's bytes or mode, a link's target — never by dir modes or times;
+    digests equal just when nothing changed."""
+    with tempfile.TemporaryDirectory() as d:
+        before = made(a, Path(d, "before"), 0o755, 0)
+        after = made(b, Path(d, "after"), 0o700, 1)
+        again = made(a, Path(d, "again"), 0o700, 2)
+        assert rig.changes(before, after) == {
+            "added": sorted(b.keys() - a.keys()),
+            "changed": sorted(p for p in a.keys() & b.keys() if a[p] != b[p]),
+            "removed": sorted(a.keys() - b.keys())}
+        assert (rig.tree_digest(before) == rig.tree_digest(after)) == (a == b)
+        assert rig.tree_digest(before) == rig.tree_digest(again)
+
+
+def test_work_entries_special():
+    """A FIFO in a copy: an error, never left out."""
+    with tempfile.TemporaryDirectory() as d:
+        os.mkfifo(Path(d, "fifo"))
+        try:
+            rig.entries(Path(d))
+        except rig.RigError:
+            return
+        raise AssertionError("a FIFO passed")
 
 
 # strings as a lax runner writes them: raw control characters, separators

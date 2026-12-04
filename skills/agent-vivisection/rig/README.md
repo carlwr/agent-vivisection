@@ -64,12 +64,13 @@ rig exec --mcp myserver=/path/to/linux/myserver -- mcp-call myserver lookup '{"i
 - layout and records — `session.json`, `turn-N/`, `turn.json`: `lib/session.py`
 - trace records: `lib/trace.schema.json`, `lib/mcp-trace.schema.json`
 
-Copy-out — per turn, the adapter's out dir and the work dir, both the AUT's to write, into `turn-N/` as data (`extract` in `rig.py`):
+Copy-out — at start, the work dir as seeded, into `seed/`; per turn, the adapter's out dir and the work dir, both the AUT's to write, into `turn-N/` — as data (`extract` in `rig.py`):
 
-- dropped, each in `turn.json` `.dropped` with why: links leading out of their dir — absolute, `..` — or past resolving; FIFOs, devices; whatever sits at a path the rig writes itself (`TurnDir.rig_paths`)
+- dropped, each in `turn.json` `.dropped` (`seed/`'s: `session.json` `.seed_dropped`) with why: links leading out of their dir — absolute, `..` — or past resolving; FIFOs, devices; whatever sits at a path the rig writes itself (`TurnDir.rig_paths`)
 - kept: links within the dir; files as written, the owner's exec bit too — an AUT-built executable lands executable
 - cleared: setuid, setgid, group and other write bits
 - a link at the out dir or work dir itself: followed, within the container
+- each turn's work dir against the one before — turn 1's: `seed/`: `turn.json` `.work`
 
 ## What the AUT sees
 
@@ -142,4 +143,4 @@ rig start "$s" --variant zsh ...
 - `image/Dockerfile`, then a layer per runner in `runners/`: its CLI, by its `Install` — the upstream's latest at `rig build`
 - `rig start` refuses a runner whose `Install` the image lacks: new or changed since the build
 - the shim: `shim.c`, built at `rig start` by the Dockerfile's builder stage — its own image, made by `rig build` — and cached by source, flags and builder in `~/.cache/agent-vivisection` (`$XDG_CACHE_HOME`)
-- `session.json` `.image_id`, `.runner_version`, `.rig_revision`, `.shim_sha256`: pin those when comparing runs
+- `session.json` `.image_id`, `.runner_version`, `.rig_revision`, `.shim_sha256`, `.seed_sha256`: pin those when comparing runs

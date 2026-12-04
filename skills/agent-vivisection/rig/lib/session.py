@@ -133,8 +133,10 @@ class SessionDir:
     def __init__(self, path: Path):
         self.path = path
         self.record = path / "session.json"  # Session
-        # paths the session changed in the container, the rig's own excluded;
-        # characters not printable escaped (rig.py printable)
+        self.seed = path / "seed"  # the work dir as seeded, copied out
+        # paths the session changed in the container, outside the rig's files
+        # and the work dir; characters not printable escaped (rig.py
+        # printable)
         self.fs_diff = path / "fs-diff.txt"
 
     def exists(self) -> bool:
@@ -220,6 +222,10 @@ class Session:
     # the shim's sha256, its CLI tools' PATH entry; None: no CLI tool, or a
     # session that predates the field
     shim_sha256: str | None = None
+    # SessionDir.seed's digest, what its copy-out left out; None: a session
+    # that predates the field
+    seed_sha256: str | None = None
+    seed_dropped: dict[str, Dropped] = field(default_factory=dict)
     # its credentials, as declared (--info's)
     runner_env: list[Credential] = field(default_factory=list)
     # the names forwarded, alternatives resolved on the first turn
@@ -275,6 +281,10 @@ class TurnStats:
     # the stop signal (runner.STOP_SIGNALS) that cut `rig turn` short:
     # the adapter was asked to stop, and wrote what it had; None: none did
     interrupted: int | None = None
+    # the work dir's paths changed since the turn before (turn 1: the seed),
+    # as copied out: {added, changed, removed}; changed: a file's bytes or
+    # mode, a link's target, a kind; None: a session that predates the seed
+    work: dict[str, list[str]] | None = None
 
     def save(self, td: TurnDir[Path]) -> None:
         write_json(td.stats, asdict(self))

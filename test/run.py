@@ -4,9 +4,9 @@ shim — as the CLI's caller would see it: stdin, signals, argv[0], env —
 mcp-proxy, an MCP server's exit, its death with the proxy's, budgets under
 concurrency, revoke, --no-tools, timeout, interrupted turns, redaction,
 credential alternatives, the egress filter, work-dir seeds and copy-out —
-what an AUT plants for the host dropped — variant builds in real
-containers, and checks every trace record against its schema. Needs docker
-and the base image; a few minutes.
+what an AUT plants for the host dropped — the work dir's changes, variant
+builds in real containers, and checks every trace record against its schema.
+Needs docker and the base image; a few minutes.
 
 Usage: run.py [--keep DIR]   (keeps the session dirs, e.g. for a look)
 """
@@ -88,6 +88,7 @@ class Turned:
     stats: dict  # turn.json
     trace: list[tracelog.Invocation]
     final: str
+    stdout: str  # rig turn's
 
 
 def main(tmp):
@@ -98,7 +99,7 @@ def main(tmp):
         r = rig("turn", s.path, "--prompt-file", prompt, *opts, env=env)
         td = s.turn(Session.load(s).turns)
         return Turned(r.returncode, td, read_json(td.stats),
-                      invocations(td.trace), td.final.read_text())
+                      invocations(td.trace), td.final.read_text(), r.stdout)
 
     sp = tmp / "system-prompt.txt"
     sp.write_text("SP-MARKER")
@@ -118,6 +119,10 @@ def main(tmp):
           and session.labels == {"arm": "a", "rep": "1"}
           and bool(session.rig_revision),
           "start: runner --info, labels, rig revision recorded")
+    check(s.seed.is_dir() and not any(s.seed.iterdir())
+          and len(session.seed_sha256 or "") == 64
+          and session.seed_dropped == {},
+          "start: an unseeded work dir's copy, empty; its digest")
     digests = {name: hashlib.sha256((T / f).read_bytes()).hexdigest()
                for name, f in (("tool", "tool"), ("echo", "mcp-server.py"))}
     check({n: t.sha256 for n, t in session.tools.items()} == digests,
@@ -133,6 +138,7 @@ def main(tmp):
             print(mcp("echo", "echo", text=x))
         print(os.environ["RIG_TEST_SECRET"], os.environ["RIG_TEST_EXTRA"])
         open("out.txt", "w").write("artifact")
+        open("/tmp/outside.txt", "w").write("x")
         secret = os.environ["RIG_TEST_SECRET"]
         os.mkdir(f"{secret}-dir")
         open(f"{secret}-dir/{secret}.txt", "w").write("named")
@@ -184,6 +190,10 @@ def main(tmp):
           "probe_aware: rig paths in the transcript")
     check((t.dir.work / "out.txt").read_text() == "artifact"
           and t.dir.prompt.exists(), "work dir and prompt copied out")
+    check("out.txt" in t.stats["work"]["added"]
+          and "[redacted]-link" not in t.stats["work"]["added"]
+          and t.stats["work"]["changed"] == t.stats["work"]["removed"] == [],
+          "turn.json work: against the empty seed, the dropped left out")
     check(t.dir.faults() == [], "faults: none for a clean turn")
 
     t = turn(s, r"""
@@ -225,8 +235,11 @@ def main(tmp):
           and "sleep 60" not in ps and "no_final" in t.dir.faults(),
           "timeout: exit 124, the process group killed; no_final")
 
-    check(rig("stop", s.path).returncode == 0 and Session.load(s).stopped
-          and "out.txt" in s.fs_diff.read_text(), "stop: fs-diff.txt")
+    diff = s.fs_diff.read_text() if rig("stop", s.path).returncode == 0 \
+        else ""
+    check(Session.load(s).stopped and "A /tmp/outside.txt\n" in diff
+          and "/home/user/work" not in diff and "/opt/rig" not in diff,
+          "stop: fs-diff.txt, the work dir and the rig's files left out")
 
     prompt = tmp / "prompt.py"
     prompt.write_text('print(sh("tool 0 x"))')
@@ -520,7 +533,7 @@ def planted(tmp, base, turn):
         import socket
         raw = sh("sed -n 's/^trace_dir //p' /opt/rig/state/turn").strip()
         os.mkdir(os.path.join(os.path.dirname(raw), "usage.json"))
-        open("\x1b[2Jx", "w").write("x")
+        open("/tmp/\x1b[2Jx", "w").write("x")
         c = socket.create_connection(("egress", 3128))
         c.sendall(b"CONNECT \x1b[2Jevil.example:443 HTTP/1.1\r\n\r\n")
         c.recv(4096)
@@ -538,7 +551,7 @@ def planted(tmp, base, turn):
     diff = s.fs_diff.read_text()
     check("\x1b" not in r.stdout + diff
           and "\\x1b[2Jevil.example:443 x1" in r.stdout
-          and "/\\x1b[2Jx\n" in diff,
+          and "A /tmp/\\x1b[2Jx\n" in diff,
           "characters not printable escaped: denied hosts, fs-diff.txt")
 
 
@@ -619,7 +632,8 @@ def mcp_exit(tmp, base, turn):
 
 def work_files(tmp, base, turn):
     """--file: a dir as the work dir, a file overlaid into a subdir; owned by
-    the AUT, modes kept; exec seeds alike."""
+    the AUT, modes kept; copied out at start, digested; each turn's changes;
+    exec seeds alike."""
     fixture = tmp / "fixture"
     (fixture / "empty").mkdir(parents=True)
     (fixture / "a.txt").write_text("A\n")
@@ -637,7 +651,7 @@ def work_files(tmp, base, turn):
         return
     t = turn(s, r"""
         print(sh("cat a.txt docs/AGENTS.md; ./run.sh; test -d empty && echo d"))
-        print(sh("echo B >> a.txt && touch new && echo w"))
+        print(sh("echo B >> a.txt && touch new && rm run.sh && echo w"))
         print(sh("stat -c %U . a.txt docs docs/AGENTS.md | sort -u"))
     """)
     check(t.final.split() == ["A", "NOTE", "ran", "d", "w", "user"],
@@ -645,7 +659,24 @@ def work_files(tmp, base, turn):
     check((t.dir.work / "a.txt").read_text() == "A\nB\n"
           and (t.dir.work / "docs/AGENTS.md").exists(),
           "seeded files in the turn's work copy")
+    check((s.seed / "a.txt").read_text() == "A\n"
+          and (s.seed / "run.sh").stat().st_mode & 0o100
+          and (s.seed / "docs/AGENTS.md").read_text() == "NOTE\n"
+          and (s.seed / "empty").is_dir(),
+          "seed: the work dir as seeded, copied out at start")
+    check(t.stats["work"] == {"added": ["new"], "changed": ["a.txt"],
+                              "removed": ["run.sh"]}
+          and "work dir: 1 added, 1 changed, 1 removed" in t.stdout,
+          "turn.json work: against the seed; rig turn's line")
+    t = turn(s, 'sh("rm new")')
+    check(t.stats["work"] == {"added": [], "changed": [], "removed": ["new"]},
+          "turn.json work: against the turn before")
     rig("stop", s.path)
+    s2 = SessionDir(tmp / "s4b")
+    rig("start", s2.path, *base, *files)
+    rig("stop", s2.path)
+    check(Session.load(s2).seed_sha256 == Session.load(s).seed_sha256,
+          "seed digest: the same seeds, the same digest")
     r = rig("exec", *files, "--", "sh", "-c",
             "cat docs/AGENTS.md; stat -c %U a.txt; touch new && echo w")
     check(r.returncode == 0 and r.stdout.split() == ["NOTE", "user", "w"],

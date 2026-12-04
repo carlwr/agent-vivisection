@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -858,6 +859,39 @@ def extract(archive: IO[bytes], dst: Path) -> dict[str, Dropped]:
     return dropped
 
 
+def entries(root: Path) -> dict[str, tuple[str | int, ...]]:
+    found: dict[str, tuple[str | int, ...]] = {}
+    for top, dirs, files in os.walk(root):
+        for name in dirs + files:
+            path = Path(top, name)
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                entry = ("link", os.readlink(path))
+            elif stat.S_ISDIR(mode):
+                entry = ("dir",)
+            elif stat.S_ISREG(mode):
+                with path.open("rb") as f:
+                    sha = hashlib.file_digest(f, "sha256").hexdigest()
+                entry = ("file", stat.S_IMODE(mode), sha)
+            else:
+                raise RigError(f"neither file, dir nor link: {path}")
+            found[path.relative_to(root).as_posix()] = entry
+    return found
+
+
+def tree_digest(root: Path) -> str:
+    listing = json.dumps(sorted(entries(root).items()))
+    return hashlib.sha256(listing.encode()).hexdigest()
+
+
+def changes(before: Path, after: Path) -> dict[str, list[str]]:
+    old, new = entries(before), entries(after)
+    return {"added": sorted(new.keys() - old.keys()),
+            "changed": sorted(p for p in old.keys() & new.keys()
+                              if old[p] != new[p]),
+            "removed": sorted(old.keys() - new.keys())}
+
+
 def remove(path: Path) -> None:
     """A file, or a dir and all in it; a link itself, not its target."""
     if path.is_dir() and not path.is_symlink():
@@ -1111,6 +1145,8 @@ def start(args):
         compile_lib(session.container)
         if files:
             seed(session.container, files)
+        session.seed_dropped = fetch(session.container, WORK, sdir.seed)
+        session.seed_sha256 = tree_digest(sdir.seed)
         lost = shadowed(session.container, tools)
         if lost:
             raise RigError("CLI tools the AUT's shell would run without "
@@ -1189,6 +1225,7 @@ def turn(args):
     blocked = denied(jsonl(dst.egress)) if logged else None
     trace = tracelog.invocations(dst.trace)
     calls = tracelog.tool_calls(tracelog.messages(dst.mcp_trace))
+    before = sdir.turn(n - 1).work if n > 1 else sdir.seed
     stats = TurnStats(
         turn=n, exit=rc, timed_out=rc == TIMED_OUT, wall_s=round(wall, 1),
         tools=session.active(),
@@ -1197,7 +1234,8 @@ def turn(args):
         mcp_calls=len(tracelog.ran(calls)),
         refused=len(tracelog.refused(trace + calls)), unfinished=unfinished,
         probe_aware=probe_aware(dst), redacted=redacted, dropped=dropped,
-        egress_denied=blocked, interrupted=interrupted)
+        egress_denied=blocked, interrupted=interrupted,
+        work=changes(before, dst.work) if before.is_dir() else None)
     stats.save(dst)
     session.turns = n
     session.save(sdir)
@@ -1237,10 +1275,13 @@ def report(stats: TurnStats, dst: TurnDir[Path]) -> str:
            if stats.interrupted else "")
     dropped = (f", copy-out dropped: {len(stats.dropped)}" if stats.dropped
                else "")
+    moved = [f"{len(paths)} {what}"
+             for what, paths in (stats.work or {}).items() if paths]
+    work = f", work dir: {', '.join(moved)}" if moved else ""
     return (f"turn {stats.turn}: exit {stats.exit}{cut}, {stats.wall_s:.0f}s, "
             f"{stats.invocations} CLI invocations ({stats.unfinished} "
             f"unfinished), {stats.mcp_calls} MCP calls, {stats.refused} "
-            f"refused{blocked}{dropped} -> {dst.path}")
+            f"refused{blocked}{dropped}{work} -> {dst.path}")
 
 
 def revoke(args):
@@ -1263,8 +1304,8 @@ def stop(args):
     diff = docker("diff", session.container, check=False)
     if diff is not None:  # else the container is gone already
         # lines: "<A|C|D> PATH" — a PATH with a newline splits its line
-        changed = [line for line in diff.split("\n")
-                   if line and not line[2:].startswith(str(ROOT))]
+        changed = [line for line in diff.split("\n") if line and not any(
+            PurePosixPath(line[2:]).is_relative_to(d) for d in (ROOT, WORK))]
         sdir.fs_diff.write_text("".join(printable(line) + "\n"
                                         for line in changed))
         docker("rm", "-f", session.container)
