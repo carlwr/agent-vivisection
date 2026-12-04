@@ -16,7 +16,9 @@ an error.
 
 Pivot (--cols F,...): one column per level combination of the fields, plus
 totals; a cell: its row count — e.g. sessions per cell of a matrix — or the
-one --rate, --median, --mean or --sum asked for.
+one --rate, --median, --mean or --sum asked for. A total's rate, median or
+mean weights its cells equally — or by --weight W, a number per cell; the
+interval: at the effective n; a cell empty: no value.
 
 Pairs (--pair F=A,B --on KEYS --rate R): rows matched on KEYS, F's level A
 against level B — both, A only, B only, neither; p: two-sided exact sign
@@ -27,23 +29,24 @@ error: KEYS must name a single run per level.
 Usage: tabulate.py ROWS [--by F,...] [--rate F]... [--median F]... [--mean F]...
                 [--sum F]...
        tabulate ROWS --by F,... --cols F,... [--rate F | --median F | --mean F
-                | --sum F]
+                | --sum F] [--weight W]
        tabulate ROWS --pair F=A,B --on F,... --rate F [--by F,...]
        ROWS: a JSONL file, or - for stdin; --json: JSON rows instead
 """
 import argparse
 import json
-import statistics
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
-from math import comb, fsum, sqrt
+from fractions import Fraction
+from itertools import accumulate
+from math import comb, fsum, isfinite, sqrt
 from typing import Any, NoReturn
 
 Z95 = 1.96
-AGGREGATES = {"median": statistics.median, "mean": statistics.mean,
-              "sum": fsum}
+STATS = ("median", "mean", "sum")
 NONE = "–"  # a cell with no value
+Cells = list[list[Any]]
 
 
 def get(row: Any, path: str) -> Any:
@@ -67,8 +70,13 @@ def as_flag(v: Any, f: str, row: Any) -> bool | None:
          f"{json.dumps(row)[:120]}")
 
 
+def is_number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) \
+        and isfinite(v)
+
+
 def as_number(v: Any, f: str, row: Any) -> float | None:
-    if v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)):
+    if v is None or is_number(v):
         return v
     fail(f"{f} wants a number, not {json.dumps(v)}: {json.dumps(row)[:120]}")
 
@@ -77,14 +85,14 @@ def fields(arg: str | None) -> list[str]:
     return [f for f in arg.split(",") if f] if arg else []
 
 
+def hashable(v: Any) -> Any:
+    if isinstance(v, (list, dict)):
+        return json.dumps(v, ensure_ascii=False, sort_keys=True)
+    return v
+
+
 def levels_of(row, fs):
-    """The row's levels of fields fs, hashable: a list or dict as its JSON
-    text."""
-    def one(v):
-        if isinstance(v, (list, dict)):
-            return json.dumps(v, ensure_ascii=False, sort_keys=True)
-        return v
-    return tuple(one(get(row, f)) for f in fs)
+    return tuple(hashable(get(row, f)) for f in fs)
 
 
 def order(key):
@@ -98,7 +106,7 @@ def order(key):
     return tuple(one(v) for v in key)
 
 
-def wilson(k: int, n: int) -> tuple[float, float] | tuple[None, None]:
+def wilson(k: float, n: float) -> tuple[float, float] | tuple[None, None]:
     """The Wilson 95% interval of k successes in n."""
     if not n:
         return None, None
@@ -118,8 +126,33 @@ def sign_p(a: int, b: int) -> float | None:
     return min(1.0, 2 * tail)
 
 
-def missing_text(missing: int) -> str:
-    return f" ({missing} missing)" if missing else ""
+def notes(weights: str | None, empty: int, missing: int) -> str:
+    return "".join([f" (cells weighted {weights})" if weights else "",
+                    f" ({empty} cells empty)" if empty else "",
+                    f" ({missing} missing)" if missing else ""])
+
+
+def weighted(cells: Cells, weights: list[Fraction]
+             ) -> list[tuple[Fraction, Fraction]]:
+    return [(Fraction(x), w / len(c))
+            for c, w in zip(cells, weights, strict=True) for x in c]
+
+
+def reweighted(pairs: list[tuple[Fraction, Fraction]], how: str
+               ) -> str | None:
+    return how if len({u for _, u in pairs}) > 1 else None
+
+
+def empties(cells: Cells) -> int:
+    return sum(not c for c in cells) if len(cells) > 1 else 0
+
+
+def weighted_median(pairs: list[tuple[Fraction, Fraction]]) -> Fraction:
+    ranked = sorted(pairs)
+    below = list(accumulate(u for _, u in ranked))
+    i = next(i for i, b in enumerate(below) if b >= below[-1] / 2)
+    x = ranked[i][0]
+    return (x + ranked[i + 1][0]) / 2 if below[i] == below[-1] / 2 else x
 
 
 @dataclass
@@ -129,14 +162,32 @@ class Rate:
     k: int
     n: int
     missing: int
+    rate: float | None
+    lo: float | None
+    hi: float | None
+    weights: str | None
+    empty: int
+
+    @classmethod
+    def of(cls, cells: Cells, weights: list[Fraction], how: str,
+           missing: int) -> "Rate":
+        pairs = weighted(cells, weights)
+        k, n, empty = int(sum(x for x, _ in pairs)), len(pairs), empties(cells)
+        if empty or not n:
+            return cls(k, n, missing, None, None, None, None, empty)
+        total = sum(u for _, u in pairs)
+        rate = sum(x * u for x, u in pairs) / total
+        n_eff = total ** 2 / sum(u * u for _, u in pairs)
+        lo, hi = wilson(float(rate * n_eff), float(n_eff))
+        return cls(k, n, missing, float(rate), lo, hi,
+                   reweighted(pairs, how), 0)
 
     def text(self) -> str:
-        lo, hi = wilson(self.k, self.n)
-        if lo is None or hi is None:  # n == 0
-            return NONE + missing_text(self.missing)
-        return (f"{100 * self.k / self.n:.0f}% {self.k}/{self.n} "
-                f"[{100 * lo:.0f}–{100 * hi:.0f}]"
-                + missing_text(self.missing))
+        if self.rate is None or self.lo is None or self.hi is None:
+            return NONE + notes(None, self.empty, self.missing)
+        return (f"{100 * self.rate:.0f}% {self.k}/{self.n} "
+                f"[{100 * self.lo:.0f}–{100 * self.hi:.0f}]"
+                + notes(self.weights, 0, self.missing))
 
 
 @dataclass
@@ -147,10 +198,26 @@ class Stat:
     value: float | None
     n: int
     missing: int
+    weights: str | None
+    empty: int
+
+    @classmethod
+    def of(cls, kind: str, cells: Cells, weights: list[Fraction], how: str,
+           missing: int) -> "Stat":
+        pairs, empty = weighted(cells, weights), empties(cells)
+        if kind == "sum":
+            value = fsum(x for c in cells for x in c) if pairs else None
+            return cls(value, len(pairs), missing, None, 0)
+        if empty or not pairs:
+            return cls(None, len(pairs), missing, None, empty)
+        value = weighted_median(pairs) if kind == "median" else \
+            sum(x * u for x, u in pairs) / sum(u for _, u in pairs)
+        return cls(float(value), len(pairs), missing, reweighted(pairs, how),
+                   0)
 
     def text(self) -> str:
         value = NONE if self.value is None else f"{self.value:.4g}"
-        return value + missing_text(self.missing)
+        return value + notes(self.weights, self.empty, self.missing)
 
 
 def groups(rows, by):
@@ -163,63 +230,104 @@ def groups(rows, by):
 def asked(args: argparse.Namespace) -> list[tuple[str, str]]:
     """The aggregates asked for, as (rate | median | mean | sum, field), in
     column order."""
-    return [(kind, f) for kind in ("rate", *AGGREGATES)
+    return [(kind, f) for kind in ("rate", *STATS)
             for f in getattr(args, kind)]
 
 
-def metrics(rs: list[Any], aggregates: list[tuple[str, str]]
-            ) -> dict[str, Rate | Stat]:
-    """The rows' aggregates, by column name."""
+def cell_weights(cells: Cells, field: str | None) -> list[Fraction]:
+    if field is None:
+        return [Fraction(1)] * len(cells)
+    found = []
+    for rs in cells:
+        ws = {hashable(get(r, field)) for r in rs}
+        w = next(iter(ws), 1)
+        if len(ws) > 1 or not is_number(w) or w <= 0:
+            fail(f"--weight {field} wants one positive number per cell, not "
+                 f"{', '.join(sorted(map(json.dumps, ws)))}: {field}'s "
+                 "factor in --by or --cols")
+        found.append(Fraction(w))
+    return found
+
+
+def metrics(cells: Cells, aggregates: list[tuple[str, str]],
+            weight: str | None = None) -> dict[str, Rate | Stat]:
+    """The cells' aggregates, by column name."""
+    weights = cell_weights(cells, weight)
+    how = f"by {weight}" if weight else "equally"
+    rows = sum(map(len, cells))
     rec: dict[str, Rate | Stat] = {}
     for kind, f in aggregates:
-        if kind == "rate":
-            flags = [x for r in rs
-                     if (x := as_flag(get(r, f), f, r)) is not None]
-            rec[f"rate:{f}"] = Rate(sum(flags), len(flags),
-                                    len(rs) - len(flags))
-        else:
-            vals = [x for r in rs
-                    if (x := as_number(get(r, f), f, r)) is not None]
-            rec[f"{kind}:{f}"] = Stat(AGGREGATES[kind](vals) if vals else None,
-                                      len(vals), len(rs) - len(vals))
+        check = as_flag if kind == "rate" else as_number
+        vals = [[x for r in c if (x := check(get(r, f), f, r)) is not None]
+                for c in cells]
+        missing = rows - sum(map(len, vals))
+        rec[f"{kind}:{f}"] = Rate.of(vals, weights, how, missing) \
+            if kind == "rate" else Stat.of(kind, vals, weights, how, missing)
     return rec
+
+
+def unequal_labels(cells: Cells, fixed: list[str]) -> list[str]:
+    found = set()
+    for rs in cells:
+        labels = [get(r, "labels") for r in rs]
+        labels = [x if isinstance(x, dict) else {} for x in labels]
+        for key in {k for x in labels for k in x} - {
+                f.removeprefix("labels.") for f in fixed}:
+            counts = Counter(hashable(x.get(key)) for x in labels)
+            if len(set(counts.values())) > 1:
+                found.add(f"labels.{key}")
+    return sorted(found)
+
+
+def warn_unequal(cells: Cells, fixed: list[str]) -> None:
+    found = unequal_labels(cells, fixed)
+    if found:
+        print(f"tabulate: warning: a cell pools rows unequally across the "
+              f"levels of {', '.join(found)}: leaning to those with more "
+              "rows — to weight a factor's levels equally, add it to --cols",
+              file=sys.stderr)
 
 
 def group_table(rows, args):
     by = fields(args.by)
+    grouped = groups(rows, by)
+    if asked(args):
+        warn_unequal([rs for _, rs in grouped], by)
     return by, [dict(zip(by, key, strict=True), n=len(rs),
-                     **metrics(rs, asked(args)))
-                for key, rs in groups(rows, by)]
+                     **metrics([rs], asked(args)))
+                for key, rs in grouped]
 
 
 def pivot_table(rows, args):
     by, cols, aggregates = fields(args.by), fields(args.cols), asked(args)
     if len(aggregates) > 1:
         fail("--cols takes at most one --rate, --median, --mean, --sum")
-
-    def value(rs):
-        if not rs:
-            return None
-        found = metrics(rs, aggregates)
-        return next(iter(found.values())) if found else len(rs)
-
-    def level(r):
-        return levels_of(r, cols)
-
-    levels = sorted({level(r) for r in rows}, key=order)
+    levels = sorted({levels_of(r, cols) for r in rows}, key=order)
     names = [" / ".join(NONE if v is None else str(v) for v in k)
              for k in levels]
+    grid = [(key, [[r for r in rs if levels_of(r, cols) == k]
+                   for k in levels])
+            for key, rs in groups(rows, by)]
+    if aggregates:
+        warn_unequal([c for _, cells in grid for c in cells], by + cols)
 
-    def line(head, rs):
-        return {**head, **{name: value([r for r in rs if level(r) == k])
-                           for k, name in zip(levels, names, strict=True)},
-                "total": value(rs)}
+    def value(cells: Cells):
+        if not any(cells):
+            return None
+        if not aggregates:
+            return sum(map(len, cells))
+        return next(iter(metrics(cells, aggregates, args.weight).values()))
 
-    out = [line(dict(zip(by, key, strict=True)), rs)
-           for key, rs in groups(rows, by)]
+    def line(head, row_cells: list[Cells]):
+        return {**head, **{name: value([cs[i] for cs in row_cells])
+                           for i, name in enumerate(names)},
+                "total": value([c for cs in row_cells for c in cs])}
+
+    out = [line(dict(zip(by, key, strict=True)), [cells])
+           for key, cells in grid]
     if by:
         out.append(line({f: "total" if i == 0 else "" for i, f in
-                         enumerate(by)}, rows))
+                         enumerate(by)}, [cells for _, cells in grid]))
     return by, out
 
 
@@ -302,6 +410,7 @@ def main():
     p.add_argument("--mean", action="append", default=[], metavar="F")
     p.add_argument("--sum", action="append", default=[], metavar="F")
     p.add_argument("--cols", metavar="F,...")
+    p.add_argument("--weight", metavar="W")
     p.add_argument("--pair", metavar="F=A,B")
     p.add_argument("--on", metavar="F,...")
     p.add_argument("--json", action="store_true")
@@ -310,6 +419,8 @@ def main():
     rows = [json.loads(line) for line in src if line.strip()]
     table = pair_table if args.pair else pivot_table if args.cols \
         else group_table
+    if args.weight and table is not pivot_table:
+        fail("--weight weights the cells of --cols totals")
     _, recs = table(rows, args)
     if args.json:
         for rec in recs:

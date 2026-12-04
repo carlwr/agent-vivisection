@@ -1,10 +1,13 @@
 """The skill's scripts: summarize's merge over turns, pricing; tabulate's
-intervals, sign test, tables, cells' accounting."""
+intervals, sign test, tables, cells' accounting, totals' weights, unequal
+labels."""
 import argparse
 import random
 import re
+import statistics
+from collections import Counter
 from fractions import Fraction
-from math import comb, fsum, isclose
+from math import comb, fsum, isclose, isfinite
 from typing import Any
 
 import pytest
@@ -100,7 +103,7 @@ def is_flag(v: Any) -> bool:
 
 def is_number(v: Any) -> bool:
     return v is None or (isinstance(v, (int, float))
-                         and not isinstance(v, bool))
+                         and not isinstance(v, bool) and isfinite(v))
 
 
 flag_values = st.sampled_from([True, False, 0, 1, 0.0, 1.0, None, ABSENT])
@@ -114,7 +117,7 @@ def test_rate_accounting(values: list[Any]):
     """A --rate cell: k the true (1) rows, n those true or false, missing
     the rest — null or absent; shown where any."""
     rows = [row_with("f", v) for v in values]
-    rate = tabulate.metrics(rows, [("rate", "f")])["rate:f"]
+    rate = tabulate.metrics([rows], [("rate", "f")])["rate:f"]
     given_ = [v for v in values if v not in (None, ABSENT)]
     assert (rate.k, rate.n, rate.missing) \
         == (sum(v == 1 for v in given_), len(given_), len(rows) - len(given_))
@@ -128,9 +131,11 @@ def test_stat_accounting(values: list[Any], kind: str):
     """A --median, --mean or --sum cell: over the number rows, missing the
     rest — null or absent; shown where any."""
     rows = [row_with("f", v) for v in values]
-    stat = tabulate.metrics(rows, [(kind, "f")])[f"{kind}:f"]
+    stat = tabulate.metrics([rows], [(kind, "f")])[f"{kind}:f"]
     nums = [v for v in values if v not in (None, ABSENT)]
-    want = tabulate.AGGREGATES[kind](nums) if nums else None
+    aggregate = {"median": statistics.median, "mean": statistics.mean,
+                 "sum": fsum}[kind]
+    want = aggregate(nums) if nums else None
     assert (stat.n, stat.missing) == (len(nums), len(rows) - len(nums))
     assert stat.value == want or (want is not None
                                   and isclose(stat.value, want)), (stat, want)
@@ -146,7 +151,7 @@ def test_rate_refuses(values: list[Any], bad: Any, rnd: random.Random):
     rows = [row_with("f", v) for v in values]
     rows.insert(rnd.randint(0, len(rows)), {"f": bad})
     with pytest.raises(SystemExit):
-        tabulate.metrics(rows, [("rate", "f")])
+        tabulate.metrics([rows], [("rate", "f")])
 
 
 @settings(max_examples=300)
@@ -160,7 +165,7 @@ def test_stat_refuses(values: list[Any], bad: Any, kind: str,
     rows = [row_with("f", v) for v in values]
     rows.insert(rnd.randint(0, len(rows)), {"f": bad})
     with pytest.raises(SystemExit):
-        tabulate.metrics(rows, [(kind, "f")])
+        tabulate.metrics([rows], [(kind, "f")])
 
 
 @settings(max_examples=300)
@@ -186,6 +191,118 @@ def test_pair_accounting(runs: dict[tuple[int, str], Any]):
     for o in out:
         assert o["both"] + o["A only"] + o["B only"] + o["neither"] \
             == o["pairs"], o
+
+
+# a pivot's rows: g by c cells, each some flags, a value, the cell's weight
+grids = st.dictionaries(
+    st.tuples(st.sampled_from("xy"), st.sampled_from("abc")),
+    st.tuples(st.lists(st.booleans(), min_size=1, max_size=6),
+              st.integers(1, 4)),
+    min_size=1)
+
+
+def pivot(grid: dict[tuple[str, str], tuple[list[bool], int]],
+          kind: str = "rate", weight: str | None = None) -> list[Any]:
+    rows = [{"g": g, "c": c, "f": f if kind == "rate" else int(f), "w": w}
+            for (g, c), (flags, w) in grid.items() for f in flags]
+    args = argparse.Namespace(by="g", cols="c", weight=weight,
+                              **{k: ["f"] if k == kind else []
+                                 for k in ("rate", *tabulate.STATS)})
+    return tabulate.pivot_table(rows, args)[1]
+
+
+@settings(max_examples=300)
+@given(grids, st.booleans())
+def test_total_weights(grid: dict[tuple[str, str], tuple[list[bool], int]],
+                       by_weight: bool):
+    """A total's rate: its cells' rates, each cell weighted equally — or by
+    --weight; its interval at the effective n; k/n pooled; equal to the
+    pooled rate where weights per row are, unmarked; a cell empty: none."""
+    out = pivot(grid, weight="w" if by_weight else None)
+    total = out[-1]["total"]
+    full = len({g for g, _ in grid}) * len({c for _, c in grid})
+    if len(grid) < full:
+        assert total.rate is None and total.empty == full - len(grid), total
+        assert "empty" in total.text()
+        return
+    cs = [(f, Fraction(w if by_weight else 1)) for f, w in grid.values()]
+    ws = sum(w for _, w in cs)
+    rate = sum(w * Fraction(sum(f), len(f)) for f, w in cs) / ws
+    n_eff = ws ** 2 / sum(w * w / len(f) for f, w in cs)
+    k, n = sum(sum(f) for f, _ in cs), sum(len(f) for f, _ in cs)
+    assert (total.k, total.n) == (k, n)
+    assert total.rate == float(rate)
+    assert (total.lo, total.hi) == tabulate.wilson(float(rate * n_eff),
+                                                   float(n_eff))
+    even = len({w / len(f) for f, w in cs}) == 1
+    assert (total.weights is None) == even, total
+    assert ("weighted" in total.text()) == (not even), total.text()
+    if even:
+        assert total.rate == k / n and n_eff == n
+
+
+@settings(max_examples=300)
+@given(st.lists(st.tuples(st.integers(-5, 5), st.integers(1, 4)), min_size=1,
+                max_size=8))
+def test_weighted_median(pairs: list[tuple[int, int]]):
+    """A weighted median: at most half the weight below it, at most half
+    above; with equal weights, the plain median."""
+    ws = [(Fraction(x), Fraction(w)) for x, w in pairs]
+    m = tabulate.weighted_median(ws)
+    half = sum(w for _, w in ws) / 2
+    assert sum(w for x, w in ws if x < m) <= half
+    assert sum(w for x, w in ws if x > m) <= half
+    plain = [(x, Fraction(1)) for x, _ in ws]
+    assert tabulate.weighted_median(plain) \
+        == statistics.median(Fraction(x) for x, _ in ws)
+
+
+@settings(max_examples=300)
+@given(st.fixed_dictionaries({(g, c): st.tuples(
+    st.lists(st.booleans(), min_size=1, max_size=6), st.just(1))
+    for g in "xy" for c in "abc"}), st.sampled_from(["median", "mean"]))
+def test_stat_total_weights(grid: dict[tuple[str, str],
+                                       tuple[list[bool], int]], kind: str):
+    """A total's mean: the mean of its cells' means; a median, the plain one
+    where cells' n are equal."""
+    total = pivot(grid, kind)[-1]["total"]
+    cells = [[float(f) for f in flags] for flags, _ in grid.values()]
+    if kind == "mean":
+        want = statistics.mean(statistics.mean(c) for c in cells)
+        assert total.value is not None and isclose(total.value, want)
+    elif len({len(c) for c in cells}) == 1:
+        assert total.value == statistics.median(x for c in cells for x in c)
+
+
+@settings(max_examples=300)
+@given(st.lists(st.tuples(st.sampled_from("ab"), st.sampled_from("pq")),
+                min_size=1, max_size=10))
+def test_unequal_labels(rows: list[tuple[str, str]]):
+    """A label is flagged just when a cell holds its levels unequally — not
+    one fixed by the table."""
+    recs = [{"labels": {"cell": c, "item": i}} for c, i in rows]
+    cells = [[r for r in recs if r["labels"]["cell"] == c] for c in "ab"]
+    want = any(len(set(Counter(r["labels"]["item"] for r in rs).values())) > 1
+               for rs in cells)
+    found = tabulate.unequal_labels(cells, ["labels.cell"])
+    assert found == (["labels.item"] if want else []), (found, rows)
+
+
+@settings(max_examples=100)
+@given(grids, st.sampled_from([0, -1, True, "1", None]))
+def test_weight_refuses(grid: dict[tuple[str, str], tuple[list[bool], int]],
+                        bad: Any):
+    """--weight: one positive number per cell, else an error — a cell whose
+    rows differ in it too."""
+    (g, c), (flags, _) = next(iter(grid.items()))
+    grid[g, c] = (flags, bad)
+    with pytest.raises(SystemExit):
+        pivot(grid, weight="w")
+    rows = [{"g": g, "c": c, "f": True, "w": w} for w in (1, 2)]
+    args = argparse.Namespace(by="g", cols="c", weight="w", rate=["f"],
+                              median=[], mean=[], sum=[])
+    with pytest.raises(SystemExit):
+        tabulate.pivot_table(rows, args)
 
 
 token_counts = st.none() | st.integers(0, 10**6)
