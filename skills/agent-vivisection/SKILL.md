@@ -134,21 +134,23 @@ Their artifacts and sources:
   - mutated, outputs recomputed by the real implementation — no memorized answers
   - scale; less author bias
 
-_Informative outcomes_:
+_Informative outcomes_ — any purpose, comparative or not:
 
-- a binary outcome near 0% or 100% separates little: across a factor's levels, (15, 5, 10, 1)% tells them apart worse than (75, 25, 50, 5)%
+- an item near 0% or 100% for every AUT config tells little: no trips to read, no levels to tell apart — across a factor's levels, (15, 5, 10, 1)% tells them apart worse than (75, 25, 50, 5)%
 - tune difficulty toward mid-range rates — via the item, its prompt, the budget, the environment
   - judge by the rate pooled over the compared levels, never by the difference between them: items picked for a difference overstate it
+  - not where the purpose is itself a rate ("how often do AUTs …"): its items are its population — weighted by real use (Crafting), neither tuned nor dropped for their rates; report each item's rate too
 - calibration sessions pick items; fresh sessions measure them
 
 _Batches_:
 
 - several small batches, not one pre-made matrix: each batch's outcomes inform the next one's crafting and replicates
 - a pilot first — few replicates, every level: floor and ceiling items, faults, cost and wall time per session
+- then, before replicating: an item at the floor or ceiling for every AUT config — harden or ease it (a new level), or keep it at its pilot n, a finding in itself; replicates go to the rest — a rate purpose aside (above)
 - replicates per AUT config by its cost and wall time: fewer for a costly or slow config, never capping the cheap, fast ones' n
 - then replicates where intervals are widest
 - comparisons pair identical inputs only — a re-crafted item is a new level (label it)
-- stopping rule fixed up front (n per cell, or an interval width) — stopping once p dips under a threshold overstates significance
+- stopping rule fixed up front — once the pilot has picked the items, before measuring them (n per cell, or an interval width) — stopping once p dips under a threshold overstates significance
 
 _Reading runs_:
 
