@@ -36,7 +36,6 @@ import rawtrace
 import tracelog
 from runner import (
     RUNNERS,
-    TIMED_OUT,
     WORK,
     Info,
     Install,
@@ -46,6 +45,7 @@ from runner import (
 )
 from runner import load as load_runner
 from session import (
+    TIMED_OUT,
     Credential,
     Dropped,
     Egress,

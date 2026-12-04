@@ -16,14 +16,15 @@ P = TypeVar("P", bound=PurePath)  # a host Path, or a container path
 # a runner's credential: a name, or alternatives — the first set is used
 Credential = str | list[str]
 ToolKind = Literal["tool", "mcp"]  # a CLI, on PATH; a stdio MCP server
-Fault = Literal["killed", "interrupted", "no_usage", "no_model_calls",
-                "no_final"]  # TurnDir.faults
+Fault = Literal["killed", "interrupted", "failed", "no_usage",
+                "no_model_calls", "no_final"]  # TurnDir.faults
 # why the copy-out left an entry out of the turn dir (TurnStats.dropped):
 # a link leading out of its dir or past resolving, or a hard link to what
 # is not a file there; a FIFO or device; a path out of the dir; anything at
 # one of the rig's own paths (TurnDir.rig_paths)
 Dropped = Literal["link", "special", "outside", "rig_path"]
 KILLED = 128 + signal.SIGKILL  # a turn's exit: its adapter SIGKILLed
+TIMED_OUT = 124  # a turn's exit past its --timeout, as timeout(1)'s
 
 
 def read_json(path: Path, default=None) -> Any:
@@ -109,17 +110,22 @@ class TurnDir(Generic[P]):
     def faults(self) -> list[Fault]:
         """Signs the turn did not run as meant — check before counting it:
         killed (exit 137: SIGKILL, e.g. the engine's OOM killer);
-        no_model_calls (credentials, quota, an unreachable API); no_usage
-        (the adapter wrote no usage.json); no_final (no final message);
-        interrupted (a stop signal cut `rig turn` short)."""
+        interrupted (a stop signal cut `rig turn` short); failed (another
+        nonzero exit but --timeout's: e.g. an API error — stderr.txt or the
+        transcript says which); no_model_calls (credentials, quota, an
+        unreachable API); no_usage (the adapter wrote no usage.json);
+        no_final (no final message)."""
         stats = read_json(Path(self.stats), {})
         usage = read_json(Path(self.usage))
         final = Path(self.final)
         found: list[Fault] = []
-        if stats.get("exit") == KILLED:
+        code = stats.get("exit")
+        if code == KILLED:
             found.append("killed")
         if stats.get("interrupted"):
             found.append("interrupted")
+        elif code not in (None, 0, KILLED, TIMED_OUT):
+            found.append("failed")
         if usage is None:
             found.append("no_usage")
         elif usage.get("model_calls") == 0:

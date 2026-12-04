@@ -20,12 +20,11 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NoReturn, TypedDict, TypeVar
 
 import tracelog
-from session import Credential, TurnDir, jsonl, write_json
+from session import TIMED_OUT, Credential, TurnDir, jsonl, write_json
 
 # the AUT's work dir, in the container — image/Dockerfile makes it
 WORK = PurePosixPath("/home/user/work")
 RUNNERS = Path(__file__).resolve().parent.parent / "runners"  # on the host
-TIMED_OUT = 124  # exit code, as timeout(1)'s
 # a request to stop the turn early — e.g. the rig's, itself interrupted:
 # what has run is still recorded
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)

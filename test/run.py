@@ -2,10 +2,11 @@
 """Rig self-test, offline: a scripted runner (no model, no API key) drives the
 shim — as the CLI's caller would see it: stdin, signals, argv[0], env —
 mcp-proxy, an MCP server's exit, its death with the proxy's, budgets under
-concurrency, revoke, --no-tools, timeout, interrupted turns, redaction,
-credential alternatives, the egress filter, work-dir seeds and copy-out —
-what an AUT plants for the host dropped — the work dir's changes, variant
-builds in real containers, and checks every trace record against its schema.
+concurrency, revoke, --no-tools, a failing runner, timeout, interrupted
+turns, redaction, credential alternatives, the egress filter, work-dir
+seeds and copy-out — what an AUT plants for the host dropped — the work
+dir's changes, variant builds in real containers, and checks every trace
+record against its schema.
 Needs docker and the base image; a few minutes.
 
 Usage: run.py [--keep DIR]   (keeps the session dirs, e.g. for a look)
@@ -228,11 +229,15 @@ def main(tmp):
           and t.stats["tools"] == [],
           "revoked tools gone; --no-tools: empty MCP map")
 
+    t = turn(s, 'print("partial"); sys.exit(3)')
+    check(t.rc == 3 and t.dir.faults() == ["failed"],
+          "the runner's own nonzero exit: fault failed")
+
     t = turn(s, 'sh("sleep 60")', "--timeout", "3")
     ps = subprocess.run(["docker", "exec", session.container, "ps", "-eo",
                          "args"], capture_output=True, text=True).stdout
     check(t.rc == 124 and t.stats["timed_out"] and t.stats["wall_s"] < 20
-          and "sleep 60" not in ps and "no_final" in t.dir.faults(),
+          and "sleep 60" not in ps and t.dir.faults() == ["no_final"],
           "timeout: exit 124, the process group killed; no_final")
 
     diff = s.fs_diff.read_text() if rig("stop", s.path).returncode == 0 \
