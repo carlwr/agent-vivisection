@@ -59,6 +59,7 @@ Agents-under-test (AUTs) use tools — CLIs, stdio MCP servers — in isolated s
 - environment:
   - a rig image variant — man pages, extra packages, hidden or removed commands, AUT shell (`rig/README.md`)
   - work-dir files — fixtures, a project-instructions file (`rig start --file`); no secrets — seeds reach the AUT and its provider: no `.env`, no `.git/config` with tokens
+    - built once: a rebuild's bytes differ (archive, compressor timestamps) — another input; `session.json` `.seed_sha256` groups sessions by seed
   - the network — the runner's API hosts only, by default; a tool needing more: `rig start --allow-host` (`rig/README.md`)
   - trace in place what the AUT may use instead of the tools
 - runner(s): `rig/runners/*/`, or the in-process subagent (`subagent-runner.md`) — those with credentials at hand (Credentials below)
@@ -151,6 +152,7 @@ _Batches_:
 - then replicates where intervals are widest
 - comparisons pair identical inputs only — a re-crafted item is a new level (label it)
 - stopping rule fixed up front — once the pilot has picked the items, before measuring them (n per cell, or an interval width) — stopping once p dips under a threshold overstates significance
+- n: measuring sessions only — pilot and calibration outcomes chose the items: report them apart (trips, faults); a rate purpose's pilot on items and inputs unchanged since may pool in — say so
 
 _Reading runs_:
 
@@ -163,6 +165,7 @@ _Reading runs_:
 Cap invocations per tool and turn: `rig turn --max-invocations <N>` — what counts as one, and what a refusal does: `rig/README.md`.
 
 - the same work may spend N at different rates per arm — compare refusals per arm (`turn.json` `.refused`) before reading cost or completion
+- an item whose natural solution runs the tool per file — a loop — needs N above that count, or no cap (the default): else the cap decides it, not the tool
 
 Pair with a spend cap where the runner has one (runner docs), generous enough for the final-answer turn — too-tight caps truncate output before the AUT delivers answers.
 
@@ -299,7 +302,10 @@ Orchestrator scripts run under **zsh** (default macOS harness). Past wedges:
 - no unredirected `cat`/`read`; `</dev/null` the whole eval block if uncertain
 - runner transcripts may carry raw control bytes — read line-wise: `jq -R 'fromjson? // empty'`
 
-Silent breakage: `$var:…` applies zsh modifiers — `"models/$m:generateContent"` keeps a fragment of `$m`; brace it, `"${m}:…"`.
+Silent breakage:
+
+- `$var:…` applies zsh modifiers — `"models/$m:generateContent"` keeps a fragment of `$m`; brace it, `"${m}:…"`
+- a command line in a scalar runs as one word — zsh doesn't split unquoted expansions: `cmd="rig/rig.py turn"; $cmd …` fails; an array, `"${cmd[@]}"`
 
 A wedged script ties up an orchestrator's bash slot and does not self-clean when the agent returns. Kill by PID (`ps -ef` shows stdin pointing at a unix socket).
 
@@ -361,6 +367,8 @@ Each study self-contained. Artifact = the report, and any tool change it led to 
 ## Files
 
 Each file says what it is (script header, schema description, README).
+
+Paths in these docs: from this file's dir — run them by absolute path from the session root (Study shape), so relative outputs land in the study.
 
 - `rig/`
 - `scripts/summarize.py`
