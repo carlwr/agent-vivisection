@@ -16,6 +16,7 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, NoReturn, TypedDict, TypeVar
 
@@ -144,6 +145,15 @@ def load(adapter: Path) -> Runner:
     if not isinstance(found, Runner):
         raise TypeError(f"{adapter}: defines no RUNNER, a runner.Runner")
     return found
+
+
+@cache
+def reader(name: str) -> Reader | None:
+    """The transcript reader of a runner in RUNNERS, by name; None for
+    another, or one reading none — one given by path is never loaded on
+    the host."""
+    known = {a.parent.name: a for a in RUNNERS.glob("*/adapter.py")}
+    return load(known[name]).commands if name in known else None
 
 
 def die(msg: str) -> NoReturn:

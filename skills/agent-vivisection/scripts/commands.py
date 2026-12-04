@@ -17,22 +17,13 @@ Usage: commands.py [--grep REGEX] SESSION_DIR... > out.jsonl
 import json
 import re
 import sys
-from functools import cache
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent / "rig" / "lib"
 sys.path.insert(0, str(LIB))  # the modules below
 import floor  # noqa: F401
-import runner
+from runner import reader
 from session import SessionDir, read_json
-
-
-@cache
-def reader(name: str) -> runner.Reader | None:
-    """The reader of a runner in rig/runners, by name; None for another —
-    one given by path is never loaded here."""
-    known = {a.parent.name: a for a in runner.RUNNERS.glob("*/adapter.py")}
-    return runner.load(known[name]).commands if name in known else None
 
 
 def main(argv):

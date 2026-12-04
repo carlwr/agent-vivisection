@@ -45,7 +45,9 @@ from runner import (
 )
 from runner import load as load_runner
 from session import (
+    ROOT,
     TIMED_OUT,
+    TOOLS,
     Credential,
     Dropped,
     Egress,
@@ -73,9 +75,7 @@ BUILD_LABEL = "rig.build"
 BASE_LABEL = "rig.base"
 
 # in the container
-ROOT = PurePosixPath("/opt/rig")  # the rig's files, off the AUT's PATH
 LIB = ROOT / "lib"
-TOOLS = ROOT / "tools"  # the real tool binaries
 STATE = ROOT / "state"
 OUT = ROOT / "out"  # a dir per turn
 ADAPTER_PID = OUT / "adapter.pid"  # the running turn's adapter, which writes it
@@ -591,17 +591,12 @@ def container_name(sdir):
     return f"{CONTAINER_PREFIX}{name}-{random.randrange(1 << 15)}"
 
 
-def real_path(name: str, tool: Tool) -> PurePosixPath:
-    """The real binary's path in the container."""
-    return PurePosixPath(tool.image_path) if tool.image_path else TOOLS / name
-
-
 def turn_config(tools: dict[str, Tool],
                 out: TurnDir[PurePosixPath] | None = None,
                 cap: int = 0, hidden: Iterable[str] = ()) -> bytes:
     """The shim's config (TURN; shim.c's header): each active CLI's real
     binary; a turn's trace dir and budget, the names kept from its CLIs."""
-    lines = [f"real {name} {real_path(name, tool)}"
+    lines = [f"real {name} {tool.real_path(name)}"
              for name, tool in tools.items()
              if tool.kind == "tool" and tool.active]
     if out is not None:
@@ -636,8 +631,8 @@ def session_files(adapter: Path, system_prompt: Path | None,
     files[TURN] = (turn_config(tools), 0o644)
     for name, tool in tools.items():
         if not tool.in_image:
-            files[real_path(name, tool)] = (Path(tool.source).read_bytes(),
-                                            0o755)
+            files[tool.real_path(name)] = (Path(tool.source).read_bytes(),
+                                           0o755)
         # The AUT finds a CLI where installed tools live: the shim, a copy
         # under its name — an image tool's shadows it on PATH. MCP servers
         # stay off PATH: agent CLIs launch them through mcp-proxy.
@@ -1291,7 +1286,7 @@ def revoke(args):
     if not (tool and tool.active):
         raise RigError(f"no active tool {args.tool}")
     docker("exec", "-u", "root", session.container,
-           "rm", "-f", BIN / args.tool, real_path(args.tool, tool))
+           "rm", "-f", BIN / args.tool, tool.real_path(args.tool))
     tool.active = False
     session.save(sdir)
     print(f"revoked {args.tool}")

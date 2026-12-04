@@ -4,8 +4,8 @@ adapters' `collect` against recorded turns, and the deepseek-api adapter's
 agent loop against a scripted API.
 
 Also: each runner dir's RUNNER; each adapter's auth choice, and --info's
-credential names and API hosts; opencode's --variant check; scripts/commands.py
-reading each runner's transcripts.
+credential names and API hosts; opencode's --variant check; scripts/commands.py,
+summarize.py's bypass reading each runner's transcripts.
 
 Fixtures: fixtures/<runner>/turn-N/, recorded turns as the rig copied them
 out — the transcript, and final.txt and usage.json as the adapter made them.
@@ -64,6 +64,7 @@ def adapter(name):
 
 
 commands = script(SCRIPTS / "commands.py", "commands")
+summarize = script(SCRIPTS / "summarize.py", "summarize")
 
 
 def runners(tmp):
@@ -134,6 +135,26 @@ def dispatch(tmp):
           and printed[str(T / "adapter.py")] == [],
           "commands.py: by the session's runner, labelled by its dir; none "
           "for one by path")
+
+
+def bypassed(tmp):
+    """summarize's bypass: a recorded command calling the tool by name goes
+    through the shim; rewritten to its real binary's path, it bypasses it;
+    a runner by path: unread."""
+    tools = {"tool": {"kind": "tool", "source": "/host/tool"}}
+    for fixture in sorted((T / "fixtures").iterdir()):
+        td = TurnDir(tmp / fixture.name)
+        shutil.copytree(fixture / "turn-1", td.path)
+        session = {"runner": fixture.name, "tools": tools}
+        named = summarize.bypass(session, td)
+        text = td.transcript.read_text()
+        td.transcript.write_text(text.replace("tool 0 hello",
+                                              "/opt/rig/tools/tool 0 hello"))
+        check(named == {} and summarize.bypass(session, td) == {"tool": 1}
+              and summarize.bypass({**session, "runner": str(T / "adapter.py")},
+                                   td) is None,
+              f"{fixture.name}: bypass counts a call by the real path, not "
+              "by name")
 
 
 def reply(content="", calls=(), reasoning=None, hit=0, miss=0, out=0):
@@ -397,6 +418,7 @@ if __name__ == "__main__":
         runners(Path(d) / "runners")
         recorded(Path(d) / "recorded")
         dispatch(Path(d) / "dispatch")
+        bypassed(Path(d) / "bypassed")
         deepseek_api(Path(d) / "deepseek-api")
         auth(Path(d) / "auth")
         opencode_variant(Path(d) / "opencode-variant")

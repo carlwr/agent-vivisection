@@ -8,10 +8,13 @@ import signal
 import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Generic, Literal, TypeVar
 
 TURN_PREFIX = "turn-"
+# in the container
+ROOT = PurePosixPath("/opt/rig")  # the rig's files, off the AUT's PATH
+TOOLS = ROOT / "tools"  # the real binaries of the tools copied in
 P = TypeVar("P", bound=PurePath)  # a host Path, or a container path
 # a runner's credential: a name, or alternatives — the first set is used
 Credential = str | list[str]
@@ -190,6 +193,12 @@ class Tool:
         before found_at."""
         return (self.source.removeprefix(IMAGE) or None) if self.in_image \
             else None
+
+    def real_path(self, name: str) -> PurePosixPath:
+        """The real binary's path in the container: an image tool's own,
+        else its copy's."""
+        path = self.image_path
+        return PurePosixPath(path) if path else TOOLS / name
 
 
 @dataclass(kw_only=True)

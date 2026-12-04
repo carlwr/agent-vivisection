@@ -19,6 +19,12 @@ from the traces (refused calls left out):
   mcp_tools      {tool: count}
   mcp_output_chars  text content of the tool results
 
+and from the transcripts:
+
+  bypass         {CLI name: shell commands running its real binary by
+                 path, past the shim: untraced, unbudgeted}; a heuristic
+                 (`runs`); null: the runner's transcripts not read
+
 faults: TurnDir.faults in rig/lib/session.py; [] for a clean turn.
 
 priced_usd, with --prices FILE: the turn's tokens at the file's prices, for
@@ -39,6 +45,7 @@ post-help signal.
 Usage: summarize.py [--prices FILE] [--sessions] SESSION_DIR... > out.jsonl
 """
 import json
+import re
 import shlex
 import sys
 from collections import Counter
@@ -51,8 +58,8 @@ LIB = Path(__file__).resolve().parent.parent / "rig" / "lib"
 sys.path.insert(0, str(LIB))  # the modules below
 import floor  # noqa: F401
 import tracelog
-from runner import dig
-from session import SessionDir, read_json
+from runner import dig, reader
+from session import SessionDir, Tool, read_json
 
 HELP_FLAGS = ("--help", "-h")
 IDENTITY = ("runner", "model", "image_id", "runner_version", "variant",
@@ -62,6 +69,16 @@ PRICED = ("input", "cache_read", "cache_write", "output")
 
 
 ERROR_HEAD = 200  # chars of an error's output kept
+
+# shell syntax, for `runs`
+OPERATORS = "();<>|&\n"
+STARTS = frozenset(";&|(\n")
+KEYWORDS = frozenset({"!", "{", "if", "then", "else", "elif", "while",
+                      "until", "do"})
+WRAPPERS = frozenset({"exec", "command", "env", "sudo", "nohup", "time",
+                      "nice", "timeout", "xargs", "stdbuf"})
+SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh"})
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 
 
 @dataclass
@@ -125,6 +142,77 @@ def informed(calls: list[Call], sub: str | None = None) -> list[str]:
     if start is None:
         return []
     return [c.line for c in calls if c.ts > start and attempt(c)]
+
+
+def words(line: str) -> list[str]:
+    """A shell line's words, quotes removed, its operators apart; with
+    unbalanced quotes, split on blanks."""
+    lex = shlex.shlex(line, posix=True, punctuation_chars=OPERATORS)
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    try:
+        return list(lex)
+    except ValueError:
+        return line.split()
+
+
+def runs(line: str, paths: set[str]) -> bool:
+    """Whether a shell line runs one of these paths as a command: a word in
+    a command's place — first, or after an operator, a keyword or
+    assignments — or any after a wrapper (env, xargs…), or so in a shell's
+    -c string. A heuristic: what a variable, eval or script runs goes
+    unseen; a wrapped command's argument (`xargs ls PATH`) counts."""
+    place, wrapped, shell, script = True, False, False, False
+    for w in (w.strip("`") for w in words(line)):
+        if w and set(w) <= STARTS:
+            place, wrapped, shell, script = True, False, False, False
+        elif script:
+            if not w.startswith("-"):
+                if runs(w, paths):
+                    return True
+                script = False
+        elif shell:
+            if w.startswith("-") and not w.startswith("--") and "c" in w:
+                script = True
+            elif not w.startswith("-"):
+                shell = False
+        elif place or wrapped:
+            if w in paths:
+                return True
+            if w.rsplit("/", 1)[-1] in SHELLS:
+                place, wrapped, shell = False, False, True
+            elif w in WRAPPERS:
+                wrapped = True
+            elif not (ASSIGNMENT.match(w) or w in KEYWORDS):
+                place = False
+    return False
+
+
+def spellings(path: str) -> set[str]:
+    """A path, and its twin across the image's merged /usr: /bin is
+    /usr/bin, /sbin /usr/sbin."""
+    for short in ("/bin/", "/sbin/"):
+        if path.startswith("/usr" + short):
+            return {path, path.removeprefix("/usr")}
+        if path.startswith(short):
+            return {path, "/usr" + path}
+    return {path}
+
+
+def bypass(session: dict[str, Any], td) -> dict[str, int] | None:
+    """The turn's `bypass` entry."""
+    name = session.get("runner")
+    read = reader(name) if isinstance(name, str) else None
+    if read is None:
+        return None
+    paths = {cli: spellings(str(Tool(kind="tool", source=t["source"])
+                                .real_path(cli)))
+             for cli, t in (session.get("tools") or {}).items()
+             if t.get("kind") == "tool"}
+    lines = [line for line, _ in read(td)]
+    found = {cli: sum(runs(line, ps) for line in lines)
+             for cli, ps in paths.items()}
+    return {cli: n for cli, n in found.items() if n}
 
 
 def tool_name(record: tracelog.Message) -> str | None:
@@ -208,6 +296,7 @@ def summary(sdir, session, td, prices):
         "cli": by_cli(tracelog.invocations(td.trace)),
         "mcp_tools": dict(Counter(tool_name(r) for r in mcp)),
         "mcp_output_chars": result_chars(mcp_records, mcp),
+        "bypass": bypass(session, td),
     }
 
 

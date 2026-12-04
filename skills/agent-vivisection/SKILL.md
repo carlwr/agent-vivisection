@@ -92,7 +92,7 @@ Agents-under-test (AUTs) use tools — CLIs, stdio MCP servers — in isolated s
    - the root outside the orchestrator's working dir and any project tree: agent CLIs, the orchestrator's own too, load `CLAUDE.md`, `AGENTS.md`, `.claude/` from nested dirs — work dirs can carry them
 4. sanity probes; abort on fail
 5. eval the selected mode(s) — in batches, a pilot first (Design)
-6. **post-eval: each turn meant to use a tool — not sanity probes, a no-tools arm, or a turn after revoke — has `turn.json` `.by_tool[<CLI_NAME>] > 0` (CLI) or `.mcp_calls > 0` (MCP)** — else the AUT never reached it, or bypassed the shim (transcript shows which); no signal on its use
+6. **post-eval: each turn meant to use a tool — not sanity probes, a no-tools arm, or a turn after revoke — has `turn.json` `.by_tool[<CLI_NAME>] > 0` (CLI) or `.mcp_calls > 0` (MCP)** — else the AUT never reached it, or bypassed the shim (summarize's `bypass`; the transcript shows which); no traced signal on its use
 7. summarise (`scripts/summarize.py`); report
 
 ## Design
@@ -209,6 +209,7 @@ Also:
   - observation, not failure
   - `turn.json` `.probe_aware > 0` flags it (heuristic)
   - file reads never reach the trace — check runner transcripts (incl. for budget tampering)
+  - a call by the real binary's path skips the shim: summarize's `bypass`
 
 ## Sanity-check probes
 

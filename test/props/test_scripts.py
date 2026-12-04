@@ -1,9 +1,10 @@
-"""The skill's scripts: summarize's merge over turns, pricing; tabulate's
-intervals, sign test, tables, cells' accounting, totals' weights, unequal
-labels."""
+"""The skill's scripts: summarize's merge over turns, pricing, calls past
+the shim; tabulate's intervals, sign test, tables, cells' accounting,
+totals' weights, unequal labels."""
 import argparse
 import random
 import re
+import shlex
 import statistics
 from collections import Counter
 from fractions import Fraction
@@ -344,3 +345,46 @@ def test_merge_kinds(values: list[Any]):
         assert got == sum(present) and not isinstance(got, bool)
     else:
         assert got is None, (values, got)
+
+
+cli_paths = st.sampled_from(["/usr/bin/tar", "/bin/tar", "/usr/sbin/x",
+                             "/opt/rig/tools/my-cli"])
+# what may come before a command, leaving the path in a command's place
+call_heads = st.lists(st.sampled_from(
+    ["A=1", "B=", "then", "!", "do", "env -u V", "timeout 5", "xargs -0 -n 1",
+     "sudo -u root", "(", "x=$("]), max_size=3)
+# commands taking the path as an argument
+looks = st.sampled_from(["ls -l", "file --", "echo", "stat -c %s", "[ -x",
+                         "type -a"])
+separators = st.sampled_from([";", "&&", "||", "|", "\n", "&"])
+
+
+@settings(max_examples=300)
+@given(st.lists(st.tuples(st.booleans(), call_heads, looks), min_size=1,
+                max_size=4),
+       separators, cli_paths, st.data(), st.booleans())
+def test_bypass_calls(segments: list[tuple[bool, list[str], str]], sep: str,
+                      path: str, data: st.DataObject, wrapped: bool):
+    """summarize's bypass: a binary's path in a command's place, in either
+    spelling across the merged /usr, is a call to it — after operators,
+    keywords, assignments, a wrapper, in a shell's -c string; another
+    command's argument is not."""
+    spellings = summarize.spellings(path)
+    named = data.draw(st.sampled_from(sorted(spellings)))
+    parts = [" ".join([*head, named, "-x", "f"]) if call
+             else f"{look} {named}" for call, head, look in segments]
+    line = f" {sep} ".join(parts)
+    if wrapped:
+        line = "/bin/bash -lc " + shlex.quote(line)
+    want = any(call for call, _, _ in segments)
+    assert summarize.runs(line, spellings) is want, line
+
+
+def test_spellings():
+    """A path's twin across the merged /usr; elsewhere, the path alone."""
+    pair = {"/usr/bin/tar", "/bin/tar"}
+    assert summarize.spellings("/usr/bin/tar") == pair
+    assert summarize.spellings("/bin/tar") == pair
+    assert summarize.spellings("/sbin/x") == {"/usr/sbin/x", "/sbin/x"}
+    assert summarize.spellings("/opt/rig/tools/x") == {"/opt/rig/tools/x"}
+
