@@ -1,7 +1,8 @@
 """The skill's scripts: summarize's merge over turns, pricing, calls past
 the shim; tabulate's intervals, sign test, tables, cells' accounting,
-totals' weights, unequal labels."""
+totals' weights, unequal labels; batch's plan edits."""
 import argparse
+import json
 import random
 import re
 import shlex
@@ -19,6 +20,7 @@ from common import SCRIPTS, json_values, script
 
 summarize = script(SCRIPTS / "summarize.py")
 tabulate = script(SCRIPTS / "tabulate.py")
+batch = script(SCRIPTS / "batch.py")
 
 scalars = st.none() | st.booleans() | st.integers(-3, 3)
 turn_records = st.fixed_dictionaries({}, optional={
@@ -388,3 +390,18 @@ def test_spellings():
     assert summarize.spellings("/sbin/x") == {"/usr/sbin/x", "/sbin/x"}
     assert summarize.spellings("/opt/rig/tools/x") == {"/opt/rig/tools/x"}
 
+
+def test_batch_plan_edits(tmp_path):
+    """batch: a session gone from PLAN is dropped; a PLAN not parsing
+    trims nothing."""
+    plan = tmp_path / "plan.jsonl"
+    keep, gone = ({"session": str(tmp_path / n), "steps": []}
+                  for n in ("a", "b"))
+    plan.write_text(json.dumps(keep) + "\n" + json.dumps(gone) + "\n")
+    assert not batch.dropped(plan, keep) and not batch.dropped(plan, gone)
+    plan.write_text(json.dumps(keep) + "\n")
+    assert not batch.dropped(plan, keep) and batch.dropped(plan, gone)
+    plan.write_text("")
+    assert batch.dropped(plan, keep)
+    plan.write_text(json.dumps(keep)[:-3])
+    assert not batch.dropped(plan, gone)

@@ -17,11 +17,14 @@ turn; or one run — then `rig stop DIR` if the session is still up.
   rig/lib/session.py)
 - plans start in file order — interleave factors (e.g. replicate-major) so a
   batch cut short leaves a balanced part of the matrix
+- PLAN is re-read before each session starts: a session gone from it is
+  dropped, not started; lines added wait for the next batch; a PLAN not
+  parsing (mid-write) trims nothing
 - credentials: the batch's environment, as for rig itself
 
 Out: one JSONL record per plan, as each ends: {session, status (done |
-skipped | failed | not_started), steps: [{step, exit}], faults: {turn:
-[...]}, wall_s, stderr: the last failing step's, its tail}.
+skipped | failed | not_started | dropped), steps: [{step, exit}], faults:
+{turn: [...]}, wall_s, stderr: the last failing step's, its tail}.
 
 Usage: batch.py PLAN [-j N] [--keep-going] [--max-failures N]
 """
@@ -59,12 +62,32 @@ def set_aside(sdir):
     sdir.path.rename(dead)
 
 
+def session_path(plan) -> Path:
+    return Path(plan["session"]).expanduser().resolve()
+
+
+def read_plans(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines()
+            if line.strip()]
+
+
+def dropped(path: Path, plan) -> bool:
+    """Whether PLAN, as it is now, no longer holds this plan's session —
+    not if it does not parse."""
+    try:
+        now = {session_path(p) for p in read_plans(path)}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"batch: {path} unread, nothing trimmed: {e}", file=sys.stderr)
+        return False
+    return session_path(plan) not in now
+
+
 def faults(sdir):
     return {td.path.name: f for td in sdir.turns() if (f := td.faults())}
 
 
 def run_plan(plan, keep_going):
-    sdir = SessionDir(Path(plan["session"]).expanduser().resolve())
+    sdir = SessionDir(session_path(plan))
     if stopped(sdir):
         return {"session": str(sdir.path), "status": "skipped"}
     if sdir.exists():
@@ -102,15 +125,18 @@ def main():
                    help="after N failed sessions, start no more (default 0: "
                         "no limit) — e.g. a capped key failing every turn")
     args = p.parse_args()
-    plans = [json.loads(line) for line in args.plan.read_text().splitlines()
-             if line.strip()]
+    plans = read_plans(args.plan)
     lock, failures = threading.Lock(), [0]
 
     def one(plan):
         with lock:
             cut = args.max_failures and failures[0] >= args.max_failures
-        record = ({"session": plan["session"], "status": "not_started"}
-                  if cut else run_plan(plan, args.keep_going))
+        if cut:
+            record = {"session": plan["session"], "status": "not_started"}
+        elif dropped(args.plan, plan):
+            record = {"session": plan["session"], "status": "dropped"}
+        else:
+            record = run_plan(plan, args.keep_going)
         with lock:
             failures[0] += record["status"] == "failed"
             print(json.dumps(record, ensure_ascii=False), flush=True)
