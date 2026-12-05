@@ -279,6 +279,9 @@ jq -r 'select(.dir == "c2s" and .msg.method? == "tools/call")
        | .msg.params.name + (if .refused then " (refused)" else "" end)' \
   < "$mcp_trace" | sort | uniq -c | sort -rn
 
+# pass rate per AUT config, grades ({session, pass}) joined in
+scripts/summarize.py --sessions "$root"/*/ | scripts/tabulate.py - --join grades.jsonl --by runner,model --rate pass
+
 # sessions per cell: AUT configs × labelled levels (label keys: the study's)
 scripts/summarize.py --sessions "$root"/*/ | scripts/tabulate.py - --by runner,model --cols labels.arm,labels.env
 

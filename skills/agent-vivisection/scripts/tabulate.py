@@ -2,6 +2,12 @@
 """Tabulate JSONL rows — e.g. summarize's, joined with grades — as a markdown
 table; every cell carries its n.
 
+Join (--join FILE): FILE's JSONL rows — e.g. grades — each naming a session
+dir (`session`), and a turn (`turn`) or not; its other fields added to the
+rows of that session, and turn; session dirs compared as resolved paths. A
+field a row holds already, with another value: an error; FILE rows matching
+no row: counted on stderr.
+
 Fields are dotted paths into a row: `labels.arm`, `usage.cache_miss`,
 `cli.mycli.calls`. A list or dict groups by its JSON text — `faults`: `[]`,
 `["no_final"]`.
@@ -31,10 +37,12 @@ Usage: tabulate.py ROWS [--by F,...] [--rate F]... [--median F]... [--mean F]...
        tabulate ROWS --by F,... --cols F,... [--rate F | --median F | --mean F
                 | --sum F] [--weight W]
        tabulate ROWS --pair F=A,B --on F,... --rate F [--by F,...]
-       ROWS: a JSONL file, or - for stdin; --json: JSON rows instead
+       ROWS: a JSONL file, or - for stdin; --json: JSON rows instead;
+       --join FILE: before any of these
 """
 import argparse
 import json
+import os
 import sys
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
@@ -374,6 +382,39 @@ def pair_table(rows, args):
     return by, out
 
 
+def where(row: Any, what: str) -> tuple[str, Any]:
+    """A row's (session dir resolved, turn)."""
+    s = row.get("session") if isinstance(row, dict) else None
+    if not isinstance(s, str):
+        fail(f"--join: {what} without a session: {json.dumps(row)[:120]}")
+    return os.path.realpath(s), row.get("turn")
+
+
+def joined(rows: list[Any], extra: list[Any]) -> tuple[list[Any], int]:
+    """Rows with extra's fields added (Join, above); and how many extra rows
+    matched none."""
+    index: dict[tuple[str, Any], dict[str, Any]] = {}
+    for e in extra:
+        key = where(e, "a joined row")
+        if key in index:
+            fail(f"--join: several rows for session {key[0]}, turn {key[1]}")
+        index[key] = {k: v for k, v in e.items()
+                      if k not in ("session", "turn")}
+    used, out = set(), []
+    for r in rows:
+        s, turn = where(r, "a row")
+        r = dict(r)
+        for key in dict.fromkeys([(s, turn), (s, None)]):
+            for k, v in index.get(key, {}).items():
+                if k in r and r[k] != v:
+                    fail(f"--join: {k} is {json.dumps(r[k])[:40]} in a row, "
+                         f"{json.dumps(v)[:40]} joined: {s}")
+                r[k] = v
+            used.add(key)
+        out.append(r)
+    return out, len(index.keys() - used)
+
+
 def cell(v: Any) -> str:
     if isinstance(v, (Rate, Stat)):
         return v.text()
@@ -414,9 +455,17 @@ def main():
     p.add_argument("--pair", metavar="F=A,B")
     p.add_argument("--on", metavar="F,...")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--join", metavar="FILE")
     args = p.parse_args()
     src = sys.stdin if args.rows == "-" else open(args.rows)
     rows = [json.loads(line) for line in src if line.strip()]
+    if args.join:
+        with open(args.join) as f:
+            extra = [json.loads(line) for line in f if line.strip()]
+        rows, unmatched = joined(rows, extra)
+        if unmatched:
+            print(f"tabulate: --join: {unmatched} of {len(extra)} rows of "
+                  f"{args.join} matched no row", file=sys.stderr)
     table = pair_table if args.pair else pivot_table if args.cols \
         else group_table
     if args.weight and table is not pivot_table:

@@ -1,6 +1,6 @@
 """The skill's scripts: summarize's merge over turns, pricing, calls past
 the shim; tabulate's intervals, sign test, tables, cells' accounting,
-totals' weights, unequal labels; batch's plan edits."""
+totals' weights, unequal labels, join; batch's plan edits."""
 import argparse
 import json
 import random
@@ -289,6 +289,49 @@ def test_unequal_labels(rows: list[tuple[str, str]]):
                for rs in cells)
     found = tabulate.unequal_labels(cells, ["labels.cell"])
     assert found == (["labels.item"] if want else []), (found, rows)
+
+
+dir_spellings = st.sampled_from(["{}", "{}/", "./{}", "./{}/"])
+
+
+@settings(max_examples=300)
+@given(st.lists(st.tuples(st.sampled_from("abc"), st.integers(1, 2),
+                          dir_spellings), max_size=6),
+       st.dictionaries(st.sampled_from("abcd"),
+                       st.tuples(st.booleans(), dir_spellings,
+                                 st.sampled_from([None, 1, 2])),
+                       max_size=4))
+def test_join(rows_spec: list[tuple[str, int, str]],
+              grades: dict[str, tuple[bool, str, int | None]]):
+    """--join: a row takes its session's joined fields, however either
+    spells the dir — a joined row naming a turn, that turn's only; row
+    order kept; joined rows matching no row counted."""
+    rows = [{"session": sp.format(s), "turn": t, "i": i}
+            for i, (s, t, sp) in enumerate(rows_spec)]
+    extra = [{"session": sp.format(s), "pass": p}
+             | ({} if t is None else {"turn": t})
+             for s, (p, sp, t) in grades.items()]
+    out, unmatched = tabulate.joined(rows, extra)
+    assert [r["i"] for r in out] == list(range(len(rows)))
+
+    def hit(s, t):
+        return s in grades and grades[s][2] in (None, t)
+
+    for (s, t, _), r in zip(rows_spec, out, strict=True):
+        assert r.get("pass", ABSENT) == (grades[s][0] if hit(s, t)
+                                         else ABSENT), (r, grades)
+    assert unmatched == sum(not any(hit(s, t) for s2, t, _ in rows_spec
+                                    if s2 == s) for s in grades)
+
+
+def test_join_refuses():
+    """--join: a field a row holds with another value, or two joined rows
+    for one session and turn: an error, not overwritten."""
+    with pytest.raises(SystemExit):
+        tabulate.joined([{"session": "a", "pass": True}],
+                        [{"session": "a/", "pass": False}])
+    with pytest.raises(SystemExit):
+        tabulate.joined([], [{"session": "a"}, {"session": "./a"}])
 
 
 @settings(max_examples=100)
