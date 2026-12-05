@@ -1,7 +1,9 @@
 """The skill's scripts: summarize's merge over turns, pricing, calls past
 the shim; tabulate's intervals, sign test, tables, cells' accounting,
-totals' weights, band, unequal labels, join; batch's plan edits."""
+totals' weights, band, unequal labels, join; batch's plan edits; plan's
+matrix, its spec refused."""
 import argparse
+import itertools
 import json
 import random
 import re
@@ -21,6 +23,7 @@ from common import SCRIPTS, json_values, script
 summarize = script(SCRIPTS / "summarize.py")
 tabulate = script(SCRIPTS / "tabulate.py")
 batch = script(SCRIPTS / "batch.py")
+planner = script(SCRIPTS / "plan.py")
 
 scalars = st.none() | st.booleans() | st.integers(-3, 3)
 turn_records = st.fixed_dictionaries({}, optional={
@@ -482,3 +485,64 @@ def test_batch_plan_edits(tmp_path):
     assert batch.dropped(plan, keep)
     plan.write_text(json.dumps(keep)[:-3])
     assert not batch.dropped(plan, gone)
+
+
+matrices = st.dictionaries(
+    st.sampled_from("fgh"),
+    st.dictionaries(st.sampled_from("abc"), st.none() | st.integers(1, 3),
+                    min_size=1, max_size=3),
+    min_size=1, max_size=3)
+
+
+@settings(max_examples=200)
+@given(matrices, st.integers(1, 3))
+def test_plan_matrix(matrix: dict[str, dict[str, int | None]], default: int):
+    """plan: a session per cell and replicate, up to the fewest reps its
+    levels set, else the default; replicate-major; labelled with its levels;
+    their args joined around `--`, their names in slots."""
+    spec = {"dir": "d", "reps": default, "labels": {"k": "v"},
+            "steps": [["start", "-s", "--", "+s"],
+                      ["turn", *(f"{{{f}}}" for f in matrix), "{rep}"]],
+            "factors": {f: {name: {"start": [f"-{f}{name}", "--",
+                                             f"+{f}{name}"],
+                                   **({"reps": r} if r else {})}
+                            for name, r in levels.items()}
+                        for f, levels in matrix.items()}}
+    want = {}
+    for combo in itertools.product(*(ls.items() for ls in matrix.values())):
+        given = [r for _, r in combo if r]
+        for rep in range(1, (min(given) if given else default) + 1):
+            names = [name for name, _ in combo]
+            want[f"d/{'-'.join(names)}-r{rep}"] = (names, rep)
+    rows = list(planner.plan(spec))
+    assert sorted(r["session"] for r in rows) == sorted(want)
+    reps = [want[r["session"]][1] for r in rows]
+    assert reps == sorted(reps)
+    for row in rows:
+        names, rep = want[row["session"]]
+        (start, *rest), turn = row["steps"]
+        tags = {**dict(zip(matrix, names, strict=True)), "rep": str(rep),
+                "k": "v"}
+        cut = 2 * len(tags)
+        assert rest[:cut] == [a for k, v in tags.items()
+                              for a in ("--label", f"{k}={v}")]
+        own = [f"{f}{name}" for f, name in zip(matrix, names, strict=True)]
+        assert rest[cut:] == [
+            "-s", *(f"-{x}" for x in own), "--", "+s", *(f"+{x}" for x in own)]
+        assert start == "start" and turn == ["turn", *names, str(rep)]
+
+
+def test_plan_refused():
+    """plan: a spec it cannot read as meant is refused whole — a slot naming
+    no factor, two cells one name, a level's unknown step, the first step
+    not a session's start, a key unknown or given twice."""
+    base = {"dir": "d", "steps": [["start"]], "factors": {"x": ["a"]}}
+    for spec in [{**base, "steps": [["start", "{y}"]]},
+                 {**base, "factors": {"x": ["a-b", "a"], "y": ["c", "b-c"]}},
+                 {**base, "factors": {"x": {"a": {"turn": []}}}},
+                 {**base, "steps": [["turn"]]},
+                 {**base, "rep": 2}]:
+        with pytest.raises(planner.SpecError):
+            list(planner.plan(spec))
+    with pytest.raises(planner.SpecError):
+        json.loads('{"a": 1, "a": 2}', object_pairs_hook=planner.unique)

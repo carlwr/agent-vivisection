@@ -387,6 +387,7 @@ Paths in these docs: from this file's dir — run them by absolute path from the
 Helpers — optional, for many sessions:
 
 - `scripts/batch.py`: planned rig sessions in parallel, resumable
+- `scripts/plan.py`: a batch.py plan for a matrix — levels' args, replicates, labels
 - `scripts/tabulate.py`: JSONL rows as tables — rates with n and interval, medians, pivots, paired comparisons
 
 ## Credentials
