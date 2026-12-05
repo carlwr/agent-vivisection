@@ -168,6 +168,7 @@ _Reading runs_:
 Cap invocations per tool and turn: `rig turn --max-invocations <N>` — what counts as one, and what a refusal does: `rig/README.md`.
 
 - the same work may spend N at different rates per arm — compare refusals per arm (`turn.json` `.refused`) before reading cost or completion
+- a speed bump, not a wall: AUTs at the cap go looking for the real binary — an image command traced in place sits at its own path, beside the shim's — and run it, past the count (summarize's `bypass`); or probe the shim, or wait for a reset (seen: `sleep 90`) — count both per arm before reading completion
 - an item whose natural solution runs the tool per file — a loop — needs N above that count, or no cap (the default): else the cap decides it, not the tool
 
 Pair with a spend cap where the runner has one (runner docs), generous enough for the final-answer turn — too-tight caps truncate output before the AUT delivers answers.
