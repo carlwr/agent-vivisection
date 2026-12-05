@@ -31,8 +31,9 @@ T = Path(__file__).resolve().parent
 RIG = T.parent / "skills" / "agent-vivisection" / "rig"
 LIB = RIG / "lib"
 SCRIPTS = RIG.parent / "scripts"
-sys.path.insert(0, str(LIB))  # the modules below
+sys.path[:0] = [str(LIB), str(RIG)]  # the modules below
 import floor  # noqa: F401
+import rig as rigpy
 import tracelog
 from session import Session, SessionDir, TurnDir, read_json
 
@@ -347,7 +348,7 @@ def image_tools(tmp, base, turn):
 def variants(tmp, base, turn):
     """rig build --variant: --hide moves commands off PATH, the rig's
     python kept — the adapter still runs, the shim traces; --remove deletes
-    them."""
+    them; untagged, the sweep removes its layers."""
     name = f"selftest-{os.getpid()}"
     r = rig("build", "--variant", name, "--hide", "python3*",
             "--remove", "base64")
@@ -374,6 +375,9 @@ def variants(tmp, base, turn):
         rig("stop", s.path)
         subprocess.run(["docker", "rmi", "-f", f"aut-rig:{name}"],
                        capture_output=True)
+        rigpy.sweep()
+    check(not rigpy.orphans(rigpy.all_images()),
+          "sweep: the variant's layers gone with its tag")
 
 
 def shim_fidelity(tmp, base, turn):

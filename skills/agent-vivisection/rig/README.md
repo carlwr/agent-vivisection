@@ -136,7 +136,7 @@ rig start "$s" --variant zsh ...
 - hidden commands sit in a rig dir: an AUT that searches the filesystem still finds them (seen: an AUT running a hidden interpreter from there)
 - removed: deleted, dangling symlinks too, man pages kept; the build fails if a binary of that name remains elsewhere
 - the rig's python3 survives `--hide`
-- a base rebuild — `--refresh`, a new or changed runner — leaves variants stale; `rig start` refuses them, naming the rebuild command
+- `rig build` keeps the newest base builds (`GENERATIONS`, `rig.py`) and the variants on them, removing older ones and the rig's untagged images; a variant runs on the base it was built on — a study's own variant keeps its agent CLIs across another's rebuild
 
 ## Image
 

@@ -5,13 +5,18 @@
 
 ARG DEBIAN=debian:trixie-slim
 
+# LABEL rig.image, first in each stage, so on every layer image: `rig build`
+# sweeps those no tag holds (rig.py sweep); variants inherit it
+
 # the shim's compiler: `rig start` builds the shim in it (rig.py shim_binary)
 FROM $DEBIAN AS builder
+LABEL rig.image=1
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/*
 
 FROM $DEBIAN
+LABEL rig.image=1
 
 # python3: the rig's MCP proxy, egress filter, adapters; procps: for agent
 # CLIs; then small CLIs AUTs reach for, which Debian's base lacks — others,

@@ -22,7 +22,7 @@ import tarfile
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Literal, overload
 
@@ -64,11 +64,15 @@ from session import (
 IMAGE = os.environ.get("RIG_IMAGE", "aut-rig")
 BASE = f"{IMAGE}:latest"
 BUILDER = f"{IMAGE}-builder:latest"  # image/Dockerfile's builder stage
+KEPT = f"{IMAGE}-base"  # a tag per base build kept: KEPT:<its short id>
+GENERATIONS = 2  # base builds kept, the current one first, with their variants
 CONTAINER_PREFIX = "aut-rig-"
 
 # image labels — on the base, and so its variants: the runners built in,
 # {name: digest(Install)}; on a variant: its spec, the build args that made
-# it, the id of the base it was built on
+# it, the id of the base it was built on; on each layer the rig builds, its
+# builder's too: IMAGE_LABEL (image/Dockerfile)
+IMAGE_LABEL = "rig.image"
 RUNNERS_LABEL = "rig.runners"
 SPEC_LABEL = "rig.variant"
 BUILD_LABEL = "rig.build"
@@ -205,6 +209,98 @@ def image(variant=None):
         hint = f" --variant {variant} ..." if variant else ""
         raise RigError(f"image {tag} missing; run: rig build{hint}")
     return info
+
+
+def kept_tag(image_id: str) -> str:
+    return f"{KEPT}:{image_id.removeprefix('sha256:')[:12]}"
+
+
+def tags(repo: str) -> list[str]:
+    out = docker("image", "ls", "--format", "{{.Repository}}:{{.Tag}}", repo)
+    return [t for t in out.splitlines() if not t.endswith(":<none>")]
+
+
+def kept_bases() -> dict[str, str]:
+    """The base builds kept, by id: when each was built."""
+    found = (inspect("image", t) for t in tags(KEPT))
+    return {i["Id"]: i["Created"] for i in found if i}
+
+
+def variant_bases() -> dict[str, str | None]:
+    """Each variant's tag: the id of the base it was built on."""
+    found = {t: inspect("image", t) for t in tags(IMAGE) if t != BASE}
+    return {t: (i["Config"].get("Labels") or {}).get(BASE_LABEL)
+            for t, i in found.items() if i}
+
+
+def unkept(bases: dict[str, str], current: str,
+           variants: dict[str, str | None],
+           keep: int) -> tuple[list[str], list[str]]:
+    """Of these base builds ({id: built}), those past the `keep` newest —
+    the current one counted first, whenever built; and the variants not on
+    a base kept."""
+    newest = [current, *sorted(bases.keys() - {current},
+                               key=bases.__getitem__, reverse=True)]
+    kept = set(newest[:keep])
+    return newest[keep:], sorted(t for t, b in variants.items()
+                                 if b not in kept)
+
+
+def drop(ref: str) -> None:
+    """Untag an image the rig no longer keeps; one in use stays, noted."""
+    try:
+        docker("rmi", ref)
+        print(f"rig build: removed {ref}", file=sys.stderr)
+    except RigError as e:
+        print(f"rig build: kept {ref}: {e}", file=sys.stderr)
+
+
+def prune() -> None:
+    """Keep GENERATIONS base builds and the variants on them (unkept)."""
+    old, stale = unkept(kept_bases(), image()["Id"], variant_bases(),
+                        GENERATIONS)
+    for ref in [*stale, *map(kept_tag, old)]:
+        drop(ref)
+    sweep()
+
+
+def orphans(images: list[dict[str, Any]]) -> list[str]:
+    """Of these images (inspect dicts), the rig's no tag needs: untagged,
+    and no tagged image's ancestor — each before its parent."""
+    by_id = {i["Id"]: i for i in images}
+
+    def chain(i: dict[str, Any] | None) -> Iterator[str]:
+        while i is not None:
+            yield i["Id"]
+            i = by_id.get(i.get("Parent") or "")
+
+    live = {x for i in images if i.get("RepoTags") for x in chain(i)}
+    dead = [i for i in images if i["Id"] not in live
+            and IMAGE_LABEL in (i["Config"].get("Labels") or {})]
+    return [i["Id"] for i in sorted(dead, key=lambda i: -len([*chain(i)]))]
+
+
+def all_images() -> list[dict[str, Any]]:
+    """The engine's images, intermediate ones too: their inspect dicts."""
+    ids = docker("image", "ls", "-a", "-q", "--no-trunc").split()
+    return json.loads(docker("image", "inspect", *dict.fromkeys(ids))) \
+        if ids else []
+
+
+def sweep() -> None:
+    """Remove orphans: a replaced build, a dropped one's layers — docker's
+    own removal can leave a build's parent layers behind, `docker image
+    prune` takes a kept one's (its build cache). One in use stays, noted."""
+    gone = 0
+    for i in orphans(all_images()):
+        try:
+            docker("rmi", "--no-prune", i)
+            gone += 1
+        except RigError as e:
+            print(f"rig build: kept {i}: {e}", file=sys.stderr)
+    if gone:
+        print(f"rig build: removed {gone} untagged rig images",
+              file=sys.stderr)
 
 
 # files to copy in: {container path: (bytes, mode)}
@@ -578,8 +674,8 @@ def session_image(variant):
     installed = set(json.loads(labels.get(RUNNERS_LABEL) or "{}").values())
     if not variant:
         return BASE, info["Id"], None, installed
-    if labels.get(BASE_LABEL) != image()["Id"]:
-        raise RigError(f"variant {variant} predates the base image; "
+    if labels.get(BASE_LABEL) not in {image()["Id"], *kept_bases()}:
+        raise RigError(f"variant {variant}: its base is no longer kept; "
                        f"rebuild: rig build {labels.get(BUILD_LABEL)}")
     spec = labels.get(SPEC_LABEL)
     return (tag_of(variant), info["Id"], json.loads(spec) if spec else None,
@@ -996,11 +1092,16 @@ def build_base(args):
         + runner_layers(installs)
     built = {name: digest(i) for name, i in installs.items()}
     fresh = ["--no-cache", "--pull"] if args.refresh else []
+    current = inspect("image", BASE)
+    if current:  # tagged already, unless built before kept tags
+        docker("tag", BASE, kept_tag(current["Id"]))
     print(docker("build", "-q", *fresh, "-f", "-", "--label",
                  f"{RUNNERS_LABEL}={json.dumps(built, sort_keys=True)}",
                  "-t", BASE, RIG / "image", input=dockerfile.encode()))
     print(docker("build", "-q", *fresh, "--target", "builder", "-t",
                  BUILDER, RIG / "image"))
+    docker("tag", BASE, kept_tag(image()["Id"]))
+    prune()
     return 0
 
 
@@ -1056,6 +1157,7 @@ def build_variant(args):
                  *flags("--build-arg", assignments(build_args)),
                  *flags("--label", assignments(labels)),
                  "-t", tag_of(args.variant), RIG / "image"))
+    sweep()
     return 0
 
 

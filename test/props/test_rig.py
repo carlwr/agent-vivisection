@@ -1,7 +1,7 @@
 """rig.py and session.py: credential redaction, session.json's round trip,
 transcripts read leniently, archives the AUT shaped for the copy-out, work
 dir copies compared, printable output, the base image's runner layers, the
-revision, SKILL.md's version."""
+base builds kept, orphaned images, the revision, SKILL.md's version."""
 import io
 import json
 import os
@@ -281,6 +281,56 @@ def test_runner_layers(by_name: dict[str, Install]):
     got = [json.loads(x[4:]) if x.startswith("RUN ") else x for x in lines]
     assert got == expected
     assert all(x.isascii() and x.isprintable() for x in lines)
+
+
+@settings(max_examples=300)
+@given(st.dictionaries(st.sampled_from("abcdef"), st.integers(0, 9),
+                       max_size=6),
+       st.sampled_from("abcdef"),
+       st.dictionaries(st.sampled_from(["v1", "v2", "v3", "v4"]),
+                       st.none() | st.sampled_from("abcdefg")),
+       st.integers(1, 4))
+def test_kept_generations(built: dict[str, int], current: str,
+                          variants: dict[str, str | None], keep: int):
+    """rig build's pruning: the current base kept, then the newest others,
+    `keep` in all; the rest dropped, and each variant not on a kept base."""
+    bases = {k: f"2026-12-0{v}T00:00:00Z" for k, v in built.items()}
+    old, stale = rig.unkept(bases, current, variants, keep)
+    every = set(bases) | {current}
+    kept = every - set(old)
+    assert current in kept and len(old) == len(set(old)) <= len(every)
+    assert len(kept) == min(keep, len(every))
+    assert all(bases[k] >= bases[o] for k in kept - {current} for o in old)
+    assert stale == sorted(t for t, b in variants.items() if b not in kept)
+
+
+@settings(max_examples=300)
+@given(st.lists(st.tuples(st.integers(0, 10), st.booleans(), st.booleans()),
+                max_size=10))
+def test_orphans(spec: list[tuple[int, bool, bool]]):
+    """rig build's sweep: exactly the rig's images no tag needs — untagged,
+    no tagged image's ancestor; each removed before its parent."""
+    def parent_of(n: int, p: int) -> str:
+        return "" if p == 0 or n == 0 else "ext" if p == 10 \
+            else f"i{(p - 1) % n}"
+
+    images = [{"Id": f"i{n}", "Parent": parent_of(n, p),
+               "RepoTags": ["t:x"] if tagged else [],
+               "Config": {"Labels": {rig.IMAGE_LABEL: "1"} if ours
+                          else None}}
+              for n, (p, tagged, ours) in enumerate(spec)]
+    parent = {i["Id"]: i["Parent"] for i in images}
+
+    def chain(x: str) -> list[str]:
+        return [x, *chain(parent[x])] if x in parent else []
+
+    needed = {a for i in images if i["RepoTags"] for a in chain(i["Id"])}
+    want = {i["Id"] for i in images
+            if i["Id"] not in needed and i["Config"]["Labels"]}
+    got = rig.orphans(images)
+    assert len(got) == len(want) and set(got) == want, (got, want)
+    at = {x: k for k, x in enumerate(got)}
+    assert all(at[x] < at[parent[x]] for x in got if parent[x] in at)
 
 
 def test_revision():
