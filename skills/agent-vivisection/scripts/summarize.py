@@ -11,8 +11,8 @@ from the traces (refused calls left out):
                    AUT piping it (`| head`) reads less
     subcommands    {first non-flag arg: count}
     help_calls     calls with --help / -h, or a `help` subcommand
-    errors         [{argv, stderr: its head}] of nonzero exits — a
-                   merged call's (2>&1): {argv, merged: its head}
+    errors         [{argv, exit, stderr: its head}] of nonzero exits — a
+                   merged call's (2>&1): merged, not stderr
     post_help      command lines after the first help call, help calls
                    dropped; shell-quoted (`put 'a b'`: one arg)
     post_help_sub  {sub: command lines of sub after its first help call}
@@ -240,7 +240,8 @@ def cli_signals(calls: list[Call]) -> dict[str, Any]:
         "output_chars": sum(c.output_chars for c in calls),
         "subcommands": dict(Counter(c.sub or "(none)" for c in calls)),
         "help_calls": sum(c.help is not None for c in calls),
-        "errors": [{"argv": c.argv, **c.error} for c in calls if c.exit],
+        "errors": [{"argv": c.argv, "exit": c.exit, **c.error}
+                   for c in calls if c.exit],
         "post_help": informed(calls),
         "post_help_sub": {s: informed(calls, s) for s in sorted(helps - {""})},
     }
