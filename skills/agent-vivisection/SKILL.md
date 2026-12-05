@@ -108,7 +108,7 @@ _Crafting_:
 
 _Crafting order_ — items precede the tool knowledge that would taint them:
 
-- by default, craft before any `--help`, tool-list or source read; brief the user, confirm "no tool runs yet" — delegated orchestrators put the items in their report instead
+- by default, craft before any `--help`, tool-list or source read; consider briefing the user on them before tool runs, or listing them in the report
 - a mode whose items are crafted after exploring the tool says so; craft the other selected modes' items before that exploration
 
 _Question sets_ — items on one tool's surface:
@@ -147,7 +147,7 @@ _Batches_:
 
 - several small batches, not one pre-made matrix: each batch's outcomes inform the next one's crafting and replicates
 - a pilot first — few replicates, every level: floor and ceiling items, faults, cost and wall time per session
-- then, before replicating: an item at the floor or ceiling for every AUT config — harden or ease it (a new level), or keep it at its pilot n, a finding in itself; replicates go to the rest — a rate purpose aside (above)
+- then, before replicating: an item at the floor or ceiling for every AUT config that ran it — harden or ease it (a new level), or keep it at its pilot n, a finding in itself; replicates go to the rest — a rate purpose aside (above)
 - replicates per AUT config by its cost and wall time: fewer for a costly or slow config, never capping the cheap, fast ones' n
 - then replicates where intervals are widest
 - comparisons pair identical inputs only — a re-crafted item is a new level (label it)
