@@ -1516,7 +1516,8 @@ def parser():
     add("--variant", metavar="NAME", help="an image built with build --variant")
     add("--file", action="append", default=[], metavar="REL=PATH",
         help="a host file or dir, copied to REL in the AUT's work dir, owned "
-             "by the AUT and in the outputs like its own files (each turn's "
+             "by the AUT, modes and mtimes as on the host (ctimes: the "
+             "copy's), and in the outputs like its own files (each turn's "
              "work/, fs-diff.txt); REL `.`: the work dir itself; in order, a "
              "later one overlaying an earlier")
 
