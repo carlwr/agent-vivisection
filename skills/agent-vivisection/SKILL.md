@@ -148,7 +148,7 @@ _Informative outcomes_ — any purpose, comparative or not:
 _Batches_:
 
 - several small batches, not one pre-made matrix: each batch's outcomes inform the next one's crafting and replicates
-- a pilot first — few replicates, every level: floor and ceiling items, faults, cost and wall time per session
+- a pilot first — small beside the budget, enough to show roughly where each item's rate sits, and faults, cost and wall time per session: difficulty is hard to judge before runs — scaled up untried, items can spend the whole budget near 100% (or 0%), sessions that tell little
   - items reused from an earlier study: its rates are their pilot
 - then, before replicating: an item whose pooled rate sits far from mid-range (`--band`) — harden or ease it (a new level), or keep it at its pilot n, a finding in itself; replicates go to the rest, since a session at 95% tells levels apart about a fifth as well as one at 50% — a rate purpose aside (above)
 - replicates per AUT config by its cost and wall time: fewer for a costly or slow config, never capping the cheap, fast ones' n
