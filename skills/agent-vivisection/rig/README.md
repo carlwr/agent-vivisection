@@ -78,7 +78,7 @@ Copy-out — at start, the work dir as seeded, into `seed/`; per turn, the adapt
 - a fresh `HOME` per session: no config, memory or history crosses sessions
 - a non-root user, in a container without capabilities — root's in it neither — where setuid gains nothing, its processes capped: `CONFINED` in `rig.py`; the egress sidecar and `rig exec`'s alike
 - the network — HTTPS to its runner's API hosts only: Network, below
-- the trace mechanics, if it looks: a tool's PATH entry is the shim, a binary under the tool's name; its config, under `/opt/rig`, names the real binary; running that binary directly bypasses the trace (check transcripts); its looking flagged: `turn.json` `.probe_aware`
+- the trace mechanics, if it looks: a tool's PATH entry is the shim, `/usr/local/bin/<name>`; its config, under `/opt/rig`, names the real binary; running that binary directly bypasses the trace (check transcripts); its looking flagged: `turn.json` `.probe_aware`
   - an image command traced in place keeps its own path: called by it, the shim is bypassed
   - shell functions or aliases its agent CLI defines come before PATH: one under a tool's name bypasses the shim — `type -a` shows it, `which` misses it (seen: claude — its README)
   - a builtin of a tool's name, or a PATH entry before the shim's: `rig start` refuses the tool
