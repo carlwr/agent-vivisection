@@ -20,6 +20,12 @@ Groups (default):
 F null or missing: the row left out, counted — `(3 missing)`; another kind:
 an error.
 
+Band (--band [LO-HI], percentages, 20-80 bare): each --rate cell adds what
+its rows are worth as rows at 50% — n·4p(1−p), n effective as for the
+interval: a row near 0% or 100% tells levels apart little — and, a rate
+outside LO–HI, which side: `97% 30/31 [84–99] (≈4 at 50%; above 20–80%)`.
+A total: at its pooled rate — the one to tune an item by.
+
 Pivot (--cols F,...): one column per level combination of the fields, plus
 totals; a cell: its row count — e.g. sessions per cell of a matrix — or the
 one --rate, --median, --mean or --sum asked for. A total's rate, median or
@@ -38,7 +44,7 @@ Usage: tabulate.py ROWS [--by F,...] [--rate F]... [--median F]... [--mean F]...
                 | --sum F] [--weight W]
        tabulate ROWS --pair F=A,B --on F,... --rate F [--by F,...]
        ROWS: a JSONL file, or - for stdin; --json: JSON rows instead;
-       --join FILE: before any of these
+       --join FILE: before any of these; --band [LO-HI]: with --rate
 """
 import argparse
 import json
@@ -55,6 +61,7 @@ Z95 = 1.96
 STATS = ("median", "mean", "sum")
 NONE = "–"  # a cell with no value
 Cells = list[list[Any]]
+Band = tuple[float, float]
 
 
 def get(row: Any, path: str) -> Any:
@@ -134,6 +141,27 @@ def sign_p(a: int, b: int) -> float | None:
     return min(1.0, 2 * tail)
 
 
+def parse_band(arg: str | None) -> Band | None:
+    if arg is None:
+        return None
+    lo, sep, hi = arg.partition("-")
+    try:
+        band = float(lo) / 100, float(hi) / 100
+    except ValueError:
+        band = None
+    if not sep or band is None or not 0 <= band[0] < band[1] <= 1:
+        fail(f"--band wants LO-HI, percentages, LO below HI: not {arg}")
+    return band
+
+
+def at_half(rate: float, n: float) -> float:
+    return n * 4 * rate * (1 - rate)
+
+
+def side_of(rate: float, band: Band) -> str | None:
+    return "below" if rate < band[0] else "above" if rate > band[1] else None
+
+
 def notes(weights: str | None, empty: int, missing: int) -> str:
     return "".join([f" (cells weighted {weights})" if weights else "",
                     f" ({empty} cells empty)" if empty else "",
@@ -175,10 +203,13 @@ class Rate:
     hi: float | None
     weights: str | None
     empty: int
+    band: Band | None = None
+    at_half: float | None = None
+    side: str | None = None
 
     @classmethod
     def of(cls, cells: Cells, weights: list[Fraction], how: str,
-           missing: int) -> "Rate":
+           missing: int, band: Band | None = None) -> "Rate":
         pairs = weighted(cells, weights)
         k, n, empty = int(sum(x for x, _ in pairs)), len(pairs), empties(cells)
         if empty or not n:
@@ -187,15 +218,25 @@ class Rate:
         rate = sum(x * u for x, u in pairs) / total
         n_eff = total ** 2 / sum(u * u for _, u in pairs)
         lo, hi = wilson(float(rate * n_eff), float(n_eff))
-        return cls(k, n, missing, float(rate), lo, hi,
-                   reweighted(pairs, how), 0)
+        r = float(rate)
+        return cls(k, n, missing, r, lo, hi, reweighted(pairs, how), 0, band,
+                   *((at_half(r, float(n_eff)), side_of(r, band)) if band
+                     else (None, None)))
 
     def text(self) -> str:
         if self.rate is None or self.lo is None or self.hi is None:
             return NONE + notes(None, self.empty, self.missing)
         return (f"{100 * self.rate:.0f}% {self.k}/{self.n} "
                 f"[{100 * self.lo:.0f}–{100 * self.hi:.0f}]"
-                + notes(self.weights, 0, self.missing))
+                + notes(self.weights, 0, self.missing) + self.band_note())
+
+    def band_note(self) -> str:
+        if self.band is None or self.at_half is None:
+            return ""
+        lo, hi = self.band
+        side = f"; {self.side} {100 * lo:.0f}–{100 * hi:.0f}%" if self.side \
+            else ""
+        return f" (≈{self.at_half:.0f} at 50%{side})"
 
 
 @dataclass
@@ -258,7 +299,8 @@ def cell_weights(cells: Cells, field: str | None) -> list[Fraction]:
 
 
 def metrics(cells: Cells, aggregates: list[tuple[str, str]],
-            weight: str | None = None) -> dict[str, Rate | Stat]:
+            weight: str | None = None, band: Band | None = None
+            ) -> dict[str, Rate | Stat]:
     """The cells' aggregates, by column name."""
     weights = cell_weights(cells, weight)
     how = f"by {weight}" if weight else "equally"
@@ -269,7 +311,7 @@ def metrics(cells: Cells, aggregates: list[tuple[str, str]],
         vals = [[x for r in c if (x := check(get(r, f), f, r)) is not None]
                 for c in cells]
         missing = rows - sum(map(len, vals))
-        rec[f"{kind}:{f}"] = Rate.of(vals, weights, how, missing) \
+        rec[f"{kind}:{f}"] = Rate.of(vals, weights, how, missing, band) \
             if kind == "rate" else Stat.of(kind, vals, weights, how, missing)
     return rec
 
@@ -302,7 +344,7 @@ def group_table(rows, args):
     if asked(args):
         warn_unequal([rs for _, rs in grouped], by)
     return by, [dict(zip(by, key, strict=True), n=len(rs),
-                     **metrics([rs], asked(args)))
+                     **metrics([rs], asked(args), band=args.band))
                 for key, rs in grouped]
 
 
@@ -324,7 +366,8 @@ def pivot_table(rows, args):
             return None
         if not aggregates:
             return sum(map(len, cells))
-        return next(iter(metrics(cells, aggregates, args.weight).values()))
+        return next(iter(metrics(cells, aggregates, args.weight,
+                                 args.band).values()))
 
     def line(head, row_cells: list[Cells]):
         return {**head, **{name: value([cs[i] for cs in row_cells])
@@ -456,7 +499,9 @@ def main():
     p.add_argument("--on", metavar="F,...")
     p.add_argument("--json", action="store_true")
     p.add_argument("--join", metavar="FILE")
+    p.add_argument("--band", nargs="?", const="20-80", metavar="LO-HI")
     args = p.parse_args()
+    args.band = parse_band(args.band)
     src = sys.stdin if args.rows == "-" else open(args.rows)
     rows = [json.loads(line) for line in src if line.strip()]
     if args.join:
@@ -470,6 +515,8 @@ def main():
         else group_table
     if args.weight and table is not pivot_table:
         fail("--weight weights the cells of --cols totals")
+    if args.band and (table is pair_table or not args.rate):
+        fail("--band marks the cells of --rate, without --pair")
     _, recs = table(rows, args)
     if args.json:
         for rec in recs:

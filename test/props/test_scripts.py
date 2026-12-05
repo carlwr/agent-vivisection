@@ -1,6 +1,6 @@
 """The skill's scripts: summarize's merge over turns, pricing, calls past
 the shim; tabulate's intervals, sign test, tables, cells' accounting,
-totals' weights, unequal labels, join; batch's plan edits."""
+totals' weights, band, unequal labels, join; batch's plan edits."""
 import argparse
 import json
 import random
@@ -205,10 +205,11 @@ grids = st.dictionaries(
 
 
 def pivot(grid: dict[tuple[str, str], tuple[list[bool], int]],
-          kind: str = "rate", weight: str | None = None) -> list[Any]:
+          kind: str = "rate", weight: str | None = None,
+          band: tuple[float, float] | None = None) -> list[Any]:
     rows = [{"g": g, "c": c, "f": f if kind == "rate" else int(f), "w": w}
             for (g, c), (flags, w) in grid.items() for f in flags]
-    args = argparse.Namespace(by="g", cols="c", weight=weight,
+    args = argparse.Namespace(by="g", cols="c", weight=weight, band=band,
                               **{k: ["f"] if k == kind else []
                                  for k in ("rate", *tabulate.STATS)})
     return tabulate.pivot_table(rows, args)[1]
@@ -242,6 +243,39 @@ def test_total_weights(grid: dict[tuple[str, str], tuple[list[bool], int]],
     assert ("weighted" in total.text()) == (not even), total.text()
     if even:
         assert total.rate == k / n and n_eff == n
+
+
+@settings(max_examples=300)
+@given(grids, st.integers(0, 99), st.integers(1, 100))
+def test_band(grid: dict[tuple[str, str], tuple[list[bool], int]], lo: int,
+              width: int):
+    """--band: each rate cell's worth as rows at 50%, n·4p(1−p) — n
+    effective where weighted, a total at its pooled rate — and a rate
+    outside the band, its side; shown."""
+    band = lo / 100, min(lo + width, 100) / 100
+    for rec in pivot(grid, band=band):
+        for v in rec.values():
+            if not isinstance(v, tabulate.Rate) or v.rate is None:
+                continue
+            if v.weights is None:
+                assert isclose(v.at_half, v.n * 4 * v.rate * (1 - v.rate),
+                               abs_tol=1e-9)
+            assert 0 <= v.at_half <= v.n + 1e-9
+            side = "below" if v.rate < band[0] else \
+                "above" if v.rate > band[1] else None
+            assert v.side == side, (v, band)
+            assert "at 50%" in v.text()
+            assert (side is not None and side in v.text()) \
+                == (v.side is not None), v.text()
+
+
+@pytest.mark.parametrize("arg", ["80-20", "x-50", "50", "-1-50", "0-101",
+                                 "20-20"])
+def test_band_refuses(arg: str):
+    """--band LO-HI: percentages, LO below HI; else an error."""
+    with pytest.raises(SystemExit):
+        tabulate.parse_band(arg)
+    assert tabulate.parse_band("20-80") == (0.2, 0.8)
 
 
 @settings(max_examples=300)
@@ -346,7 +380,7 @@ def test_weight_refuses(grid: dict[tuple[str, str], tuple[list[bool], int]],
         pivot(grid, weight="w")
     rows = [{"g": g, "c": c, "f": True, "w": w} for w in (1, 2)]
     args = argparse.Namespace(by="g", cols="c", weight="w", rate=["f"],
-                              median=[], mean=[], sum=[])
+                              median=[], mean=[], sum=[], band=None)
     with pytest.raises(SystemExit):
         tabulate.pivot_table(rows, args)
 
